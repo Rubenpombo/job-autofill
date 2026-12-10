@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Perfil - Job Autofill Local</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main class="page">
+    <header class="topbar">
+      <div>
+        <h1>Configuracion de Job Autofill Local</h1>
+        <p class="muted">Todos los datos se guardan unicamente en el almacenamiento local de tu navegador.</p>
+      </div>
+      <div class="actions-top">
+        <button type="button" id="resetDefaultsBtn" class="btn-secondary">Restablecer perfil</button>
+        <button type="button" id="importBtn" class="btn-secondary">Importar JSON</button>
+        <button type="button" id="exportBtn" class="btn-secondary">Exportar JSON</button>
+        <input type="file" id="importFile" accept="application/json" hidden>
+      </div>
+    </header>
+
+    <form id="profileForm">
+      <section class="card">
+        <h2>Datos personales y contacto</h2>
+        <div class="grid">
+          <label>Nombre (First Name)
+            <input type="text" id="firstName">
+          </label>
+          <label>Nombre preferido (Preferred Name)
+            <input type="text" id="preferredName">
+          </label>
+          <label>Segundo nombre (Middle Name - opcional)
+            <input type="text" id="middleName" placeholder="Dejar vacio si no tienes">
+          </label>
+          <label>Pronombres (Pronouns)
+            <select id="pronouns">
+              <option value="he_him">He / Him (El)</option>
+              <option value="she_her">She / Her (Ella)</option>
+              <option value="they_them">They / Them (Elle)</option>
+              <option value="prefer_not_to_say">Prefer not to say</option>
+            </select>
+          </label>
+          <label>Primer apellido (First Surname)
+            <input type="text" id="firstSurname">
+          </label>
+          <label>Segundo apellido (Second Surname)
+            <input type="text" id="secondSurname">
+          </label>
+          <label class="full checkbox-row">
+            <input type="checkbox" id="useBothSurnamesInSingleField">
+            <span>En formularios con un solo campo "Last Name / Apellidos", usar ambos apellidos juntos</span>
+          </label>
+          <label>Email
+            <input type="email" id="email">
+          </label>
+          <label>Prefijo telefonico
+            <input type="text" id="phoneCountryCode" placeholder="Ej. +34">
+          </label>
+          <label>Numero de telefono (sin prefijo)
+            <input type="tel" id="phoneNumber" placeholder="Ej. 600123456">
+          </label>
+          <label>Formato de telefono por defecto
+            <select id="phoneDefaultMode">
+              <option value="auto">Auto (adaptar al campo y prefijo)</option>
+              <option value="intl_spaces">+34 6XX XXX XXX</option>
+              <option value="intl_compact">+346XXXXXXXX</option>
+              <option value="local_spaces">6XX XXX XXX</option>
+              <option value="local_compact">6XXXXXXXX</option>
+            </select>
+          </label>
+          <label>Pais telefono (EN)
+            <input type="text" id="phoneCountryNameEn">
+          </label>
+          <label>Pais telefono (ES)
+            <input type="text" id="phoneCountryNameEs">
+          </label>
+          <label>LinkedIn URL
+            <input type="url" id="linkedin">
+          </label>
+          <label>GitHub URL
+            <input type="url" id="github">
+          </label>
+          <label class="full">Portfolio / Web personal
+            <input type="url" id="portfolio">
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Ubicacion y residencia (todas las granularidades)</h2>
+        <div class="grid">
+          <label>Pais (Ingles)
+            <input type="text" id="countryEn">
+          </label>
+          <label>Pais (Espanol)
+            <input type="text" id="countryEs">
+          </label>
+          <label>Codigo ISO pais
+            <input type="text" id="countryIso">
+          </label>
+          <label>Nacionalidad (EN)
+            <input type="text" id="nationalityEn">
+          </label>
+          <label>Nacionalidad (ES)
+            <input type="text" id="nationalityEs">
+          </label>
+          <label>Comunidad Autonoma (Autonomous Community)
+            <input type="text" id="autonomousCommunity">
+          </label>
+          <label>Region / Estado (State / Region)
+            <input type="text" id="state">
+          </label>
+          <label>Provincia (Province)
+            <input type="text" id="province">
+          </label>
+          <label>Ciudad / Localidad (City - si vacio usa Region)
+            <input type="text" id="city" placeholder="Ej. Madrid / London">
+          </label>
+          <label>Codigo postal (Postal / ZIP Code)
+            <input type="text" id="postalCode" placeholder="Ej. 28001">
+          </label>
+          <label>Direccion linea 1 (Street Address)
+            <input type="text" id="address" placeholder="Opcional">
+          </label>
+          <label>Direccion linea 2 (Piso / Puerta)
+            <input type="text" id="addressLine2" placeholder="Opcional">
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Experiencia, formacion e idiomas</h2>
+        <div class="grid">
+          <label>Empresa actual (Current Company)
+            <input type="text" id="currentCompany">
+          </label>
+          <label>Puesto actual (Current Title)
+            <input type="text" id="currentTitle">
+          </label>
+          <label>Anos de experiencia (Years of Experience)
+            <input type="text" id="yearsOfExperience">
+          </label>
+          <label>Nivel maximo completado (Highest Completed Degree)
+            <select id="highestDegree">
+              <option value="">-- Seleccionar --</option>
+              <option value="high_school">Bachillerato / High School</option>
+              <option value="bachelors">Grado / Bachelor's Degree</option>
+              <option value="masters">Master / Master's Degree</option>
+              <option value="phd">Doctorado / PhD</option>
+            </select>
+          </label>
+          <label>Universidad completada (University / School)
+            <input type="text" id="university">
+          </label>
+          <label>Especialidad completada (Field of Study / Major)
+            <input type="text" id="fieldOfStudy">
+          </label>
+          <label>Ano de graduacion completado (Graduation Year)
+            <input type="text" id="graduationYear">
+          </label>
+          <label>Estudio en curso / esperado (Expected Degree)
+            <select id="expectedDegree">
+              <option value="">Ninguno / Igual que completado</option>
+              <option value="high_school">Bachillerato / High School</option>
+              <option value="bachelors">Grado / Bachelor's Degree</option>
+              <option value="masters">Master / Master's Degree</option>
+              <option value="phd">Doctorado / PhD</option>
+            </select>
+          </label>
+          <label>Universidad estudio esperado (Expected University)
+            <input type="text" id="expectedUniversity" placeholder="Opcional">
+          </label>
+          <label>Especialidad estudio esperado (Expected Field of Study)
+            <input type="text" id="expectedFieldOfStudy" placeholder="Opcional">
+          </label>
+          <label>Ano previsto de graduacion (Expected Graduation Year)
+            <input type="text" id="expectedGraduationYear" placeholder="Ej. 2027">
+          </label>
+          <label>Nota media / GPA
+            <input type="text" id="gpa">
+          </label>
+          <label>Nivel de ingles (English Level)
+            <input type="text" id="englishLevel" placeholder="Ej. C1">
+          </label>
+          <label>Nivel de espanol (Spanish Level)
+            <input type="text" id="spanishLevel" placeholder="Ej. Native">
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Preguntas repetitivas (EEO / Screening)</h2>
+        <div class="grid">
+          <label>Genero (Gender)
+            <select id="gender">
+              <option value="male">Hombre / Male</option>
+              <option value="female">Mujer / Female</option>
+              <option value="non_binary">No binario / Non-binary</option>
+              <option value="prefer_not_to_say">Prefiero no responder / Prefer not to say</option>
+            </select>
+          </label>
+          <label>Autorizado legalmente para trabajar (Work Auth)
+            <select id="authorizedToWork">
+              <option value="">-- Seleccionar --</option>
+              <option value="yes">Si / Yes</option>
+              <option value="no">No</option>
+            </select>
+          </label>
+          <label>Necesitas patrocinio de visado (Sponsorship)
+            <select id="requireSponsorship">
+              <option value="">-- Seleccionar --</option>
+              <option value="no">No</option>
+              <option value="yes">Si / Yes</option>
+            </select>
+          </label>
+          <label>Disponibilidad para reubicacion (Relocation)
+            <select id="willingToRelocate">
+              <option value="">-- Seleccionar --</option>
+              <option value="yes">Si / Yes</option>
+              <option value="no">No</option>
+            </select>
+          </label>
+          <label>Modalidad preferida (Work mode)
+            <select id="workMode">
+              <option value="">-- Seleccionar --</option>
+              <option value="remote">Remoto / Remote</option>
+              <option value="hybrid">Hibrido / Hybrid</option>
+              <option value="onsite">Presencial / On-site</option>
+            </select>
+          </label>
+          <label>Preaviso / Incorporacion (Notice period)
+            <input type="text" id="noticePeriod">
+          </label>
+          <label>Expectativa salarial (dejar vacio para omitir)
+            <input type="text" id="salaryExpectation" placeholder="Opcional">
+          </label>
+          <label>Como nos conociste (Referral source)
+            <input type="text" id="referralSource">
+          </label>
+          <label>Has trabajado antes en esta empresa
+            <select id="workedBefore">
+              <option value="">-- Seleccionar --</option>
+              <option value="no">No</option>
+              <option value="yes">Si / Yes</option>
+            </select>
+          </label>
+          <label>Mayor de 18 anos (Over 18)
+            <select id="over18">
+              <option value="">-- Seleccionar --</option>
+              <option value="yes">Si / Yes</option>
+              <option value="no">No</option>
+            </select>
+          </label>
+          <label>Estado de veterano (US EEO Veteran)
+            <select id="veteranStatus">
+              <option value="no">No / Not a protected veteran</option>
+              <option value="yes">Yes</option>
+              <option value="prefer_not_to_say">Prefer not to say</option>
+            </select>
+          </label>
+          <label>Discapacidad (EEO Disability)
+            <select id="disabilityStatus">
+              <option value="no">No / I do not have a disability</option>
+              <option value="yes">Yes</option>
+              <option value="prefer_not_to_say">Prefer not to say</option>
+            </select>
+          </label>
+          <label>Etnia / Race (US EEO)
+            <select id="ethnicity">
+              <option value="prefer_not_to_say">Prefer not to say / Decline</option>
+              <option value="hispanic_latino">Hispanic or Latino</option>
+              <option value="white">White</option>
+            </select>
+          </label>
+          <label>Carnet de conducir (Driving License)
+            <select id="drivingLicense">
+              <option value="">-- Seleccionar --</option>
+              <option value="yes">Si / Yes</option>
+              <option value="no">No</option>
+            </select>
+          </label>
+          <label>Acuerdos de no competencia / confidencialidad limitante
+            <select id="nonCompeteAgreement">
+              <option value="">-- Seleccionar --</option>
+              <option value="no">No</option>
+              <option value="yes">Si / Yes</option>
+            </select>
+          </label>
+          <label class="full checkbox-row">
+            <input type="checkbox" id="autoCheckPrivacyConsent">
+            <span>Marcar automaticamente casillas obligatorias de politica de privacidad / RGPD (nunca marca newsletters)</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="section-header">
+          <div>
+            <h2>Reglas personalizadas (palabras clave -> respuesta)</h2>
+            <p class="muted">Separa sinonimos con <code>|</code>. Ejemplo: <code>desired role|puesto deseado</code> -> <code>AI/ML Engineer</code></p>
+          </div>
+          <button type="button" id="addRuleBtn" class="btn-secondary">+ Anadir regla</button>
+        </div>
+        <div id="rulesContainer" class="rules-list"></div>
+      </section>
+
+      <div class="save-bar">
+        <button type="submit" class="btn-primary">Guardar perfil</button>
+        <span id="saveStatus" class="status"></span>
+      </div>
+    </form>
+  </main>
+
+  <script src="../core/profile.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

@@ -1,0 +1,115 @@
+// Shared default profile schema with empty/neutral defaults.
+// Loaded in popup, options, background, and content contexts via globalThis.JobAutofillProfile.
+
+(function (root) {
+  'use strict';
+
+  const STORAGE_KEY = 'jobAutofillProfileV1';
+
+  const DEFAULT_PROFILE = {
+    personal: {
+      firstName: '',
+      preferredName: '',
+      middleName: '',
+      firstSurname: '',
+      secondSurname: '',
+      useBothSurnamesInSingleField: true,
+      email: '',
+      phoneCountryCode: '',
+      phoneCountryNameEn: '',
+      phoneCountryNameEs: '',
+      phoneNumber: '',
+      phoneDefaultMode: 'auto', // auto | intl_spaces | intl_compact | local_spaces | local_compact
+      linkedin: '',
+      github: '',
+      portfolio: '',
+      pronouns: 'prefer_not_to_say' // he_him | she_her | they_them | prefer_not_to_say
+    },
+    location: {
+      countryEn: '',
+      countryEs: '',
+      countryIso: '',
+      nationalityEn: '',
+      nationalityEs: '',
+      autonomousCommunity: '',
+      state: '',
+      province: '',
+      city: '',
+      postalCode: '',
+      address: '',
+      addressLine2: ''
+    },
+    career: {
+      currentCompany: '',
+      currentTitle: '',
+      yearsOfExperience: '',
+      highestDegree: '', // '' | high_school | bachelors | masters | phd
+      university: '',
+      fieldOfStudy: '',
+      graduationYear: '',
+      expectedDegree: '', // '' | high_school | bachelors | masters | phd
+      expectedUniversity: '',
+      expectedFieldOfStudy: '',
+      expectedGraduationYear: '',
+      gpa: '',
+      englishLevel: '',
+      spanishLevel: ''
+    },
+    screening: {
+      gender: 'prefer_not_to_say', // male | female | non_binary | prefer_not_to_say
+      authorizedToWork: '', // '' | yes | no
+      requireSponsorship: '', // '' | yes | no
+      willingToRelocate: '', // '' | yes | no
+      workMode: '', // '' | remote | hybrid | onsite
+      noticePeriod: '',
+      salaryExpectation: '',
+      referralSource: '',
+      workedBefore: '', // '' | yes | no
+      over18: '', // '' | yes | no
+      veteranStatus: 'prefer_not_to_say', // '' | yes | no | prefer_not_to_say
+      disabilityStatus: 'prefer_not_to_say', // '' | yes | no | prefer_not_to_say
+      ethnicity: 'prefer_not_to_say', // '' | hispanic_latino | white | prefer_not_to_say
+      drivingLicense: '', // '' | yes | no
+      nonCompeteAgreement: '', // '' | yes | no
+      autoCheckPrivacyConsent: true
+    },
+    customRules: []
+  };
+
+  function deepMerge(target, source) {
+    const out = Array.isArray(target) ? target.slice() : Object.assign({}, target);
+    if (!source || typeof source !== 'object') return out;
+    for (const key of Object.keys(source)) {
+      const srcVal = source[key];
+      const tgtVal = out[key];
+      if (
+        srcVal &&
+        typeof srcVal === 'object' &&
+        !Array.isArray(srcVal) &&
+        tgtVal &&
+        typeof tgtVal === 'object' &&
+        !Array.isArray(tgtVal)
+      ) {
+        out[key] = deepMerge(tgtVal, srcVal);
+      } else if (srcVal !== undefined) {
+        out[key] = srcVal;
+      }
+    }
+    return out;
+  }
+
+  function normalizeProfile(raw) {
+    return deepMerge(DEFAULT_PROFILE, raw || {});
+  }
+
+  const api = {
+    STORAGE_KEY,
+    DEFAULT_PROFILE,
+    normalizeProfile
+  };
+
+  root.JobAutofillProfile = api;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this);

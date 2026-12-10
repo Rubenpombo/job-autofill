@@ -1,0 +1,1683 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { DEFAULT_PROFILE, normalizeProfile } = require('../src/core/profile.js');
+const engine = require('../src/core/engine.js');
+
+const sampleProfile = normalizeProfile({
+  personal: {
+    firstName: 'Alex',
+    preferredName: 'Alex',
+    middleName: '',
+    firstSurname: 'García',
+    secondSurname: 'López',
+    useBothSurnamesInSingleField: true,
+    email: 'alex.garcia@example.com',
+    phoneCountryCode: '+34',
+    phoneCountryNameEn: 'Spain',
+    phoneCountryNameEs: 'España',
+    phoneNumber: '600123456',
+    phoneDefaultMode: 'auto',
+    linkedin: 'https://www.linkedin.com/in/alex-garcia-example',
+    github: 'https://github.com/alex-example',
+    portfolio: 'https://alex-example.dev',
+    pronouns: 'he_him'
+  },
+  location: {
+    countryEn: 'Spain',
+    countryEs: 'España',
+    countryIso: 'ES',
+    nationalityEn: 'Spanish',
+    nationalityEs: 'Española',
+    autonomousCommunity: 'Comunidad de Madrid',
+    state: 'Madrid',
+    province: 'Madrid',
+    city: '',
+    postalCode: '',
+    address: '',
+    addressLine2: ''
+  },
+  career: {
+    currentCompany: 'Acme Analytics',
+    currentTitle: 'Software Engineer',
+    yearsOfExperience: '2',
+    highestDegree: 'bachelors',
+    university: 'University of Madrid',
+    fieldOfStudy: 'Data Science and Engineering',
+    graduationYear: '2025',
+    expectedDegree: 'masters',
+    expectedUniversity: 'Open University (OU)',
+    expectedFieldOfStudy: 'Cybersecurity and Privacy',
+    expectedGraduationYear: '2027',
+    gpa: '8.0',
+    englishLevel: 'C1',
+    spanishLevel: 'Native'
+  },
+  screening: {
+    gender: 'male',
+    authorizedToWork: 'yes',
+    requireSponsorship: 'no',
+    willingToRelocate: 'yes',
+    workMode: 'hybrid',
+    noticePeriod: '2 weeks',
+    salaryExpectation: '',
+    referralSource: 'LinkedIn',
+    workedBefore: 'no',
+    over18: 'yes',
+    veteranStatus: 'no',
+    disabilityStatus: 'no',
+    ethnicity: 'prefer_not_to_say',
+    drivingLicense: 'yes',
+    nonCompeteAgreement: 'no',
+    autoCheckPrivacyConsent: true
+  },
+  customRules: [
+    {
+      pattern: 'desired role|target role|puesto deseado',
+      answer: 'Software Engineer'
+    }
+  ]
+});
+
+test('Default profile has no personal data and leaves sensitive fields empty', () => {
+  assert.equal(DEFAULT_PROFILE.personal.firstName, '');
+  assert.equal(DEFAULT_PROFILE.personal.firstSurname, '');
+  assert.equal(DEFAULT_PROFILE.personal.secondSurname, '');
+  assert.equal(DEFAULT_PROFILE.personal.email, '');
+  assert.equal(DEFAULT_PROFILE.personal.phoneNumber, '');
+  assert.equal(DEFAULT_PROFILE.personal.linkedin, '');
+  assert.equal(DEFAULT_PROFILE.personal.github, '');
+  assert.equal(DEFAULT_PROFILE.personal.portfolio, '');
+  assert.equal(DEFAULT_PROFILE.career.currentCompany, '');
+  assert.equal(DEFAULT_PROFILE.career.university, '');
+  assert.equal(DEFAULT_PROFILE.screening.authorizedToWork, '');
+  assert.equal(DEFAULT_PROFILE.screening.requireSponsorship, '');
+
+  const emptyProfile = normalizeProfile(DEFAULT_PROFILE);
+  assert.equal(engine.resolveFieldValue('authorizedToWork', emptyProfile, { tagName: 'select', label: 'Authorized to work?' }).value, '');
+  assert.equal(engine.resolveFieldValue('requireSponsorship', emptyProfile, { tagName: 'select', label: 'Require sponsorship?' }).value, '');
+  assert.equal(engine.resolveFieldValue('englishLevel', emptyProfile, { tagName: 'select', label: 'English' }).value, '');
+  assert.equal(engine.resolveFieldValue('spanishLevel', emptyProfile, { tagName: 'select', label: 'Spanish' }).value, '');
+  assert.equal(engine.resolveFieldValue('phoneCountryCode', emptyProfile, { tagName: 'select', label: 'Country Phone Code' }).value, '');
+});
+
+test('Name topology: single full name field', () => {
+  const fields = [{ tagName: 'input', type: 'text', label: 'Full Name *' }];
+  const kinds = engine.resolveFormClassifications(fields);
+  assert.deepEqual(kinds, ['fullName']);
+  const res = engine.resolveFieldValue(kinds[0], sampleProfile, fields[0]);
+  assert.equal(res.value, 'Alex García López');
+});
+
+test('Name topology: lone generic Nombre resolves to fullName', () => {
+  const fields = [{ tagName: 'input', type: 'text', label: 'Nombre' }];
+  const kinds = engine.resolveFormClassifications(fields);
+  assert.deepEqual(kinds, ['fullName']);
+  assert.equal(engine.resolveFieldValue(kinds[0], sampleProfile, fields[0]).value, 'Alex García López');
+});
+
+test('Name topology: First Name + Middle Name + Last Name (US ATS)', () => {
+  const fields = [
+    { tagName: 'input', type: 'text', label: 'First Name' },
+    { tagName: 'input', type: 'text', label: 'Middle Name' },
+    { tagName: 'input', type: 'text', label: 'Last Name' }
+  ];
+  const kinds = engine.resolveFormClassifications(fields);
+  assert.deepEqual(kinds, ['firstName', 'middleName', 'lastName']);
+  assert.equal(engine.resolveFieldValue(kinds[0], sampleProfile, fields[0]).value, 'Alex');
+  assert.equal(engine.resolveFieldValue(kinds[1], sampleProfile, fields[1]).value, '');
+  assert.equal(engine.resolveFieldValue(kinds[2], sampleProfile, fields[2]).value, 'García López');
+});
+
+test('Name topology: Nombre + Primer apellido + Segundo apellido (ES ATS)', () => {
+  const fields = [
+    { tagName: 'input', type: 'text', label: 'Nombre' },
+    { tagName: 'input', type: 'text', label: 'Primer apellido' },
+    { tagName: 'input', type: 'text', label: 'Segundo apellido' }
+  ];
+  const kinds = engine.resolveFormClassifications(fields);
+  assert.deepEqual(kinds, ['firstName', 'firstSurname', 'secondSurname']);
+  assert.equal(engine.resolveFieldValue(kinds[0], sampleProfile, fields[0]).value, 'Alex');
+  assert.equal(engine.resolveFieldValue(kinds[1], sampleProfile, fields[1]).value, 'García');
+  assert.equal(engine.resolveFieldValue(kinds[2], sampleProfile, fields[2]).value, 'López');
+});
+
+test('Phone formatting: auto with adjacent country code strips +34', () => {
+  const field = {
+    tagName: 'input',
+    type: 'tel',
+    label: 'Phone Number',
+    hasAdjacentCountryCode: true
+  };
+  assert.equal(engine.formatPhone(sampleProfile, field, {}), '600 123 456');
+});
+
+test('Phone formatting: auto with maxlength=9 outputs 9 compact digits', () => {
+  const field = {
+    tagName: 'input',
+    type: 'tel',
+    label: 'Telefono movil',
+    maxLength: 9,
+    hasAdjacentCountryCode: false
+  };
+  assert.equal(engine.formatPhone(sampleProfile, field, {}), '600123456');
+});
+
+test('Phone formatting: auto with + placeholder includes +34', () => {
+  const field = {
+    tagName: 'input',
+    type: 'tel',
+    label: 'Mobile Phone',
+    placeholder: '+34 600 000 000',
+    hasAdjacentCountryCode: false
+  };
+  assert.equal(engine.formatPhone(sampleProfile, field, {}), '+34 600 123 456');
+});
+
+test('Location granularities: single location, community, province, city fallback, nationality', () => {
+  const fields = [
+    { tagName: 'input', type: 'text', label: 'Current Location' },
+    { tagName: 'input', type: 'text', label: 'Ubicacion actual' },
+    { tagName: 'select', label: 'Comunidad Autonoma' },
+    { tagName: 'input', type: 'text', label: 'Provincia' },
+    { tagName: 'input', type: 'text', label: 'City' },
+    { tagName: 'input', type: 'text', label: 'Nationality' }
+  ];
+  const kinds = engine.resolveFormClassifications(fields);
+  assert.deepEqual(kinds, ['location', 'location', 'autonomousCommunity', 'province', 'city', 'nationality']);
+
+  assert.equal(engine.resolveFieldValue('location', sampleProfile, fields[0]).value, 'Madrid, Spain');
+  assert.equal(engine.resolveFieldValue('location', sampleProfile, fields[1]).value, 'Madrid, España');
+
+  const comRes = engine.resolveFieldValue('autonomousCommunity', sampleProfile, fields[2]);
+  const pickedCom = engine.pickBestOption(
+    [
+      { value: 'as', text: 'Principado de Asturias' },
+      { value: 'md', text: 'Comunidad de Madrid' }
+    ],
+    comRes.optionCandidates
+  );
+  assert.equal(pickedCom.value, 'md');
+
+  assert.equal(engine.resolveFieldValue('province', sampleProfile, fields[3]).value, 'Madrid');
+  assert.equal(engine.resolveFieldValue('city', sampleProfile, fields[4]).value, 'Madrid');
+  assert.equal(engine.resolveFieldValue('nationality', sampleProfile, fields[5]).value, 'Spanish');
+});
+
+test('Career, education and languages match properly', () => {
+  const fields = [
+    { tagName: 'input', type: 'text', label: 'Current Company' },
+    { tagName: 'input', type: 'text', label: 'Current Title' },
+    { tagName: 'input', type: 'text', label: 'University' },
+    { tagName: 'select', label: 'Highest Degree' },
+    { tagName: 'select', label: 'English Proficiency' }
+  ];
+  const kinds = engine.resolveFormClassifications(fields);
+  assert.deepEqual(kinds, ['currentCompany', 'currentTitle', 'university', 'highestDegree', 'englishLevel']);
+
+  assert.equal(engine.resolveFieldValue('currentCompany', sampleProfile, fields[0]).value, 'Acme Analytics');
+  assert.equal(engine.resolveFieldValue('currentTitle', sampleProfile, fields[1]).value, 'Software Engineer');
+  assert.equal(engine.resolveFieldValue('university', sampleProfile, fields[2]).value, 'University of Madrid');
+
+  const degRes = engine.resolveFieldValue('highestDegree', sampleProfile, fields[3]);
+  const pickedDeg = engine.pickBestOption(
+    [
+      { value: 'hs', text: 'High School' },
+      { value: 'bs', text: "Bachelor's Degree" },
+      { value: 'ms', text: "Master's Degree" }
+    ],
+    degRes.optionCandidates
+  );
+  assert.equal(pickedDeg.value, 'bs');
+
+  const engRes = engine.resolveFieldValue('englishLevel', sampleProfile, fields[4]);
+  const pickedEng = engine.pickBestOption(
+    [
+      { value: 'b1', text: 'B1 - Intermediate' },
+      { value: 'c1', text: 'C1 - Advanced / Fluent' }
+    ],
+    engRes.optionCandidates
+  );
+  assert.equal(pickedEng.value, 'c1');
+});
+
+test('EEO dropdowns: Gender, Veteran, Disability, Sponsorship, Work Auth', () => {
+  const fields = [
+    { tagName: 'select', label: 'Gender' },
+    { tagName: 'select', label: 'Protected Veteran Status' },
+    { tagName: 'select', label: 'Voluntary Self-Identification of Disability' },
+    { tagName: 'select', label: 'Are you legally authorized to work in Spain?' },
+    { tagName: 'select', label: 'Will you now or in the future require visa sponsorship?' }
+  ];
+  const kinds = engine.resolveFormClassifications(fields);
+  assert.deepEqual(kinds, ['gender', 'veteranStatus', 'disabilityStatus', 'authorizedToWork', 'requireSponsorship']);
+
+  const vetRes = engine.resolveFieldValue('veteranStatus', sampleProfile, fields[1]);
+  const pickedVet = engine.pickBestOption(
+    [
+      { value: 'y', text: 'I identify as one or more of the classifications of protected veteran' },
+      { value: 'n', text: 'I am not a protected veteran' }
+    ],
+    vetRes.optionCandidates
+  );
+  assert.equal(pickedVet.value, 'n');
+
+  const disRes = engine.resolveFieldValue('disabilityStatus', sampleProfile, fields[2]);
+  const pickedDis = engine.pickBestOption(
+    [
+      { value: 'y', text: 'Yes, I have a disability' },
+      { value: 'n', text: 'No, I do not have a disability' }
+    ],
+    disRes.optionCandidates
+  );
+  assert.equal(pickedDis.value, 'n');
+});
+
+test('Safety: ignores password, captcha, marketing newsletter checkboxes', () => {
+  const fields = [
+    { tagName: 'input', type: 'password', label: 'Password' },
+    { tagName: 'input', type: 'text', label: 'Enter CAPTCHA code' },
+    { tagName: 'input', type: 'checkbox', label: 'Subscribe to our marketing newsletter' },
+    { tagName: 'input', type: 'checkbox', label: 'I accept the Privacy Policy and GDPR terms' }
+  ];
+  const kinds = engine.resolveFormClassifications(fields);
+  assert.deepEqual(kinds, [null, null, null, 'privacyConsent']);
+});
+
+test('Non-compete, non-solicitation, confidentiality agreement screening (EN/ES) and follow-up guard', () => {
+  const fields = [
+    {
+      tagName: 'select',
+      label: 'Do you have any non-compete, non-solicitation, confidentiality, or other agreement(s) that may limit your ability to perform the duties of the position for which you are applying?'
+    },
+    {
+      tagName: 'textarea',
+      label: 'If yes, please explain your non-compete or confidentiality agreement'
+    },
+    {
+      tagName: 'input',
+      type: 'radio',
+      label: 'Tienes algun pacto de no competencia o exclusividad laboral?'
+    }
+  ];
+  const kinds = engine.resolveFormClassifications(fields);
+  assert.deepEqual(kinds, ['nonCompeteAgreement', 'customCheck', 'nonCompeteAgreement']);
+
+  const res = engine.resolveFieldValue(kinds[0], sampleProfile, fields[0]);
+  assert.equal(res.value, 'No');
+  const picked = engine.pickBestOption(
+    [
+      { value: '', text: 'Select Yes or No' },
+      { value: 'yes', text: 'Yes' },
+      { value: 'no', text: 'No' }
+    ],
+    res.optionCandidates
+  );
+  assert.equal(picked.value, 'no');
+
+  // Conditional follow-up textarea has no custom rule -> stays null
+  assert.equal(engine.resolveFieldValue(kinds[1], sampleProfile, fields[1]), null);
+});
+
+test('Pronouns: text inputs and all dropdown/checkbox option formats (him, He/him, He/Him/His, He-Him, El)', () => {
+  const enText = { tagName: 'input', type: 'text', label: 'Pronouns' };
+  const esText = { tagName: 'input', type: 'text', label: 'Pronombres' };
+  const esWithHint = { tagName: 'input', type: 'text', label: 'Pronombres', placeholder: 'ej. He/Him, She/Her' };
+  const followUp = { tagName: 'input', type: 'text', label: 'If you selected Self-describe for pronouns, please specify' };
+
+  const kinds = engine.resolveFormClassifications([enText, esText, esWithHint, followUp]);
+  assert.deepEqual(kinds, ['pronouns', 'pronouns', 'pronouns', 'customCheck']);
+
+  assert.equal(engine.resolveFieldValue('pronouns', sampleProfile, enText).value, 'He/Him');
+  assert.equal(engine.resolveFieldValue('pronouns', sampleProfile, esText).value, 'Él');
+  assert.equal(engine.resolveFieldValue('pronouns', sampleProfile, esWithHint).value, 'He/Him');
+  assert.equal(engine.resolveFieldValue('customCheck', sampleProfile, followUp), null);
+
+  const candidates = engine.resolveFieldValue('pronouns', sampleProfile, enText).optionCandidates;
+
+  assert.equal(
+    engine.pickBestOption(
+      [{ value: '1', text: 'She/Her' }, { value: '2', text: 'him' }, { value: '3', text: 'Them' }],
+      candidates
+    ).value,
+    '2'
+  );
+  assert.equal(
+    engine.pickBestOption(
+      [{ value: 'a', text: 'She/her' }, { value: 'b', text: 'He/him' }, { value: 'c', text: 'They/them' }],
+      candidates
+    ).value,
+    'b'
+  );
+  assert.equal(
+    engine.pickBestOption(
+      [{ value: 'a', text: 'He / Him / His' }, { value: 'b', text: 'She / Her / Hers' }],
+      candidates
+    ).value,
+    'a'
+  );
+  assert.equal(
+    engine.pickBestOption(
+      [{ value: 'a', text: 'He-Him' }, { value: 'b', text: 'She-Her' }],
+      candidates
+    ).value,
+    'a'
+  );
+  assert.equal(
+    engine.pickBestOption(
+      [{ value: 'a', text: 'Ella' }, { value: 'b', text: 'Él' }],
+      candidates
+    ).value,
+    'b'
+  );
+
+  // Multi-select checkbox groups
+  const groupedMatches = engine.pickMatchingOptions(
+    [{ value: 'he_him', text: 'He/Him' }, { value: 'he_they', text: 'He/They' }, { value: 'she_her', text: 'She/Her' }],
+    candidates
+  );
+  assert.deepEqual(groupedMatches.map((m) => m.value), ['he_him']);
+
+  const tokenMatches = engine.pickMatchingOptions(
+    [{ value: 'he', text: 'He' }, { value: 'him', text: 'Him' }, { value: 'she', text: 'She' }, { value: 'her', text: 'Her' }],
+    candidates
+  );
+  assert.deepEqual(tokenMatches.map((m) => m.value), ['he', 'him']);
+});
+
+test('Regression guards: male vs female, without sponsorship, false-positive words, graduation year, phone device type', () => {
+  // Gender male must not match "Woman / Female"
+  const genderRes = engine.resolveFieldValue('gender', sampleProfile, { tagName: 'select', label: 'Gender' });
+  const pickedGender = engine.pickBestOption(
+    [
+      { value: 'f', text: 'Woman / Female' },
+      { value: 'm', text: 'Man / Male' }
+    ],
+    genderRes.optionCandidates
+  );
+  assert.equal(pickedGender.value, 'm');
+
+  // She/Her must not match "Other" or "Prefer not to say"
+  const sheRes = engine.resolveFieldValue('pronouns', normalizeProfile({ personal: { pronouns: 'she_her' } }), { tagName: 'select', label: 'Pronouns' });
+  assert.equal(
+    engine.pickBestOption(
+      [{ value: 'o', text: 'Other' }, { value: 'p', text: 'Prefer not to say' }, { value: 's', text: 'She/Her' }],
+      sheRes.optionCandidates
+    ).value,
+    's'
+  );
+
+  const fields = [
+    { tagName: 'select', label: 'Are you legally authorized to work in Spain without visa sponsorship?' },
+    { tagName: 'textarea', label: 'Describe your GCP experience' },
+    { tagName: 'textarea', label: 'Please state why you want to join our team' },
+    { tagName: 'input', type: 'text', label: 'Capacity for weekly hours' },
+    { tagName: 'input', type: 'text', label: 'University Graduation Year' },
+    { tagName: 'input', type: 'text', label: 'Employee Referrer Name' },
+    { tagName: 'select', label: 'Phone Device Type' },
+    { tagName: 'select', label: 'Do you accept our Privacy Policy?' }
+  ];
+  const kinds = engine.resolveFormClassifications(fields);
+  assert.deepEqual(kinds, [
+    'authorizedToWork',
+    'customCheck',
+    'customCheck',
+    'customCheck',
+    'graduationYear',
+    'customCheck',
+    'phoneDeviceType',
+    'privacyConsent'
+  ]);
+
+  const dateNotice = engine.resolveFieldValue('noticePeriod', sampleProfile, {
+    tagName: 'input',
+    type: 'date',
+    label: 'Available Start Date'
+  });
+  assert.match(dateNotice.value, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('Links topology: GitHub URL vs Portfolio URL vs Other website (avoid duplicating portfolio)', () => {
+  const fieldsWithPortfolio = [
+    { tagName: 'input', type: 'url', label: 'LinkedIn URL' },
+    { tagName: 'input', type: 'url', label: 'GitHub URL' },
+    { tagName: 'input', type: 'url', label: 'Portfolio URL' },
+    { tagName: 'input', type: 'url', label: 'Other website' }
+  ];
+  const kinds = engine.resolveFormClassifications(fieldsWithPortfolio);
+  assert.deepEqual(kinds, ['linkedin', 'github', 'portfolio', 'customCheck']);
+  assert.equal(engine.resolveFieldValue(kinds[1], sampleProfile, fieldsWithPortfolio[1]).value, 'https://github.com/alex-example');
+  assert.equal(engine.resolveFieldValue(kinds[2], sampleProfile, fieldsWithPortfolio[2]).value, 'https://alex-example.dev');
+  assert.equal(engine.resolveFieldValue(kinds[3], sampleProfile, fieldsWithPortfolio[3]), null);
+
+  // If there is no Portfolio/Website field, Other website falls back to portfolio
+  const fieldsWithoutPortfolio = [
+    { tagName: 'input', type: 'url', label: 'GitHub URL' },
+    { tagName: 'input', type: 'url', label: 'Other website' }
+  ];
+  assert.deepEqual(engine.resolveFormClassifications(fieldsWithoutPortfolio), ['github', 'portfolio']);
+
+  // Employer/Company website must not be filled with personal portfolio
+  assert.equal(
+    engine.classifyFieldRaw({ tagName: 'input', type: 'url', label: 'Company Website' }),
+    'customCheck'
+  );
+});
+
+test('Combined GitHub or Portfolio field prioritizes portfolio, while separate/single fields keep existing behavior', () => {
+  const combinedCases = [
+    { tagName: 'input', type: 'url', label: 'Link to the GitHub or Portfolio' },
+    { tagName: 'input', type: 'url', label: 'GitHub or Portfolio' },
+    { tagName: 'input', type: 'url', label: 'GitHub / Portfolio' },
+    { tagName: 'input', type: 'url', label: 'Portfolio or GitHub' },
+    { tagName: 'input', type: 'url', label: 'GitHub o Portafolio' },
+    { tagName: 'input', type: 'url', label: 'GitHub or Personal Website' },
+    { tagName: 'input', type: 'url', label: 'GitHub / Website' }
+  ];
+
+  for (const field of combinedCases) {
+    const kinds = engine.resolveFormClassifications([field]);
+    assert.deepEqual(kinds, ['portfolioOrGithub'], `Expected portfolioOrGithub for ${field.label}`);
+    assert.equal(
+      engine.resolveFieldValue(kinds[0], sampleProfile, field).value,
+      'https://alex-example.dev',
+      `Expected portfolio URL for ${field.label}`
+    );
+  }
+
+  // Fallback to GitHub if portfolio is empty in profile
+  const noPortfolioProfile = normalizeProfile(Object.assign({}, sampleProfile, {
+    personal: Object.assign({}, sampleProfile.personal, { portfolio: '' })
+  }));
+  assert.equal(
+    engine.resolveFieldValue('portfolioOrGithub', noPortfolioProfile, combinedCases[0]).value,
+    'https://github.com/alex-example'
+  );
+
+  // Combined field + Other website must not duplicate portfolio
+  assert.deepEqual(
+    engine.resolveFormClassifications([
+      { tagName: 'input', type: 'url', label: 'Link to the GitHub or Portfolio' },
+      { tagName: 'input', type: 'url', label: 'Other website' }
+    ]),
+    ['portfolioOrGithub', 'customCheck']
+  );
+
+  // Single GitHub field (including "GitHub Website") and separate GitHub + Portfolio stay unchanged
+  const soloGithub = { tagName: 'input', type: 'url', label: 'GitHub Website' };
+  assert.equal(engine.classifyFieldRaw(soloGithub), 'github');
+  assert.equal(engine.resolveFieldValue('github', sampleProfile, soloGithub).value, 'https://github.com/alex-example');
+
+  const soloPortfolio = { tagName: 'input', type: 'url', label: 'Portfolio URL' };
+  assert.equal(engine.classifyFieldRaw(soloPortfolio), 'portfolio');
+  assert.equal(engine.resolveFieldValue('portfolio', sampleProfile, soloPortfolio).value, 'https://alex-example.dev');
+});
+
+test('Language Skill(s), Languages, Spanish (Native) and English (C1) across inputs, selects, checkboxes, and paired rows', () => {
+  // 1. Standalone text / textarea fields for Language Skill(s) / Languages / Idiomas
+  const textFields = [
+    { tagName: 'input', type: 'text', label: 'Language Skill(s)' },
+    { tagName: 'textarea', label: 'Languages spoken' },
+    { tagName: 'input', type: 'text', label: 'Idiomas' },
+    { tagName: 'input', type: 'text', label: 'Programming Languages' }
+  ];
+  assert.deepEqual(
+    engine.resolveFormClassifications(textFields),
+    ['languages', 'languages', 'languages', 'customCheck']
+  );
+  assert.equal(engine.resolveFieldValue('languages', sampleProfile, textFields[0]).value, 'Spanish (Native), English (C1)');
+  assert.equal(engine.resolveFieldValue('languages', sampleProfile, textFields[1]).value, 'Spanish (Native), English (C1)');
+  assert.equal(engine.resolveFieldValue('languages', sampleProfile, textFields[2]).value, 'Español (Nativo), Inglés (C1)');
+  assert.equal(engine.resolveFieldValue('customCheck', sampleProfile, textFields[3]), null);
+
+  // 2. Checkbox group or <select multiple> for Language Skill(s) (plain languages and level-qualified options)
+  const checkboxGroup = { tagName: 'input', type: 'radio', isCheckboxGroup: true, label: 'Language Skill(s)', groupLabel: 'Language Skill(s)' };
+  const langMultiRes = engine.resolveFieldValue('languages', sampleProfile, checkboxGroup);
+
+  const plainPicked = engine.pickOptionsFromGroups(
+    [
+      { value: 'fr', text: 'French' },
+      { value: 'es', text: 'Spanish' },
+      { value: 'en', text: 'English' },
+      { value: 'de', text: 'German' }
+    ],
+    langMultiRes.optionGroups
+  );
+  assert.deepEqual(plainPicked.map((o) => o.value), ['es', 'en']);
+
+  const qualifiedPicked = engine.pickOptionsFromGroups(
+    [
+      { value: 'es_b1', text: 'Spanish - Intermediate' },
+      { value: 'es_nat', text: 'Spanish - Native' },
+      { value: 'en_b2', text: 'English - B2' },
+      { value: 'en_c1', text: 'English - C1' },
+      { value: 'en_nat', text: 'English - Native' }
+    ],
+    langMultiRes.optionGroups
+  );
+  assert.deepEqual(qualifiedPicked.map((o) => o.value), ['es_nat', 'en_c1']);
+
+  // Must not pick wrong English level if C1/Advanced/Fluent is absent when multiple English levels exist
+  const noMatchEngPicked = engine.pickOptionsFromGroups(
+    [
+      { value: 'es_nat', text: 'Español (Nativo / Bilingüe)' },
+      { value: 'en_a2', text: 'Inglés (A2)' },
+      { value: 'en_b1', text: 'Inglés (B1)' }
+    ],
+    langMultiRes.optionGroups
+  );
+  assert.deepEqual(noMatchEngPicked.map((o) => o.value), ['es_nat']);
+
+  // 3. Explicit Spanish & English dropdowns (including standalone Spanish / English / Castellano labels & Native options)
+  const explicitFields = [
+    { tagName: 'select', label: 'Spanish' },
+    { tagName: 'select', label: 'English' },
+    { tagName: 'select', label: 'Nivel de castellano' },
+    { tagName: 'select', label: 'Native Language' },
+    { tagName: 'select', label: 'Spanish Citizenship' }
+  ];
+  assert.deepEqual(
+    engine.resolveFormClassifications(explicitFields),
+    ['spanishLevel', 'englishLevel', 'spanishLevel', 'nativeLanguage', 'nationality']
+  );
+
+  const spanRes1 = engine.resolveFieldValue('spanishLevel', sampleProfile, explicitFields[0]);
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: '1', text: 'Basic' },
+        { value: '2', text: 'Intermediate' },
+        { value: '3', text: 'Advanced' },
+        { value: '4', text: 'Native or Bilingual Proficiency' }
+      ],
+      spanRes1.optionCandidates
+    ).value,
+    '4'
+  );
+
+  const spanRes2 = engine.resolveFieldValue('spanishLevel', sampleProfile, explicitFields[2]);
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'b', text: 'Básico' },
+        { value: 'a', text: 'Avanzado' },
+        { value: 'n', text: 'Lengua materna' }
+      ],
+      spanRes2.optionCandidates
+    ).value,
+    'n'
+  );
+
+  const engRes = engine.resolveFieldValue('englishLevel', sampleProfile, explicitFields[1]);
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'b2', text: 'B2 - Upper Intermediate' },
+        { value: 'c1', text: 'C1 - Advanced' },
+        { value: 'c2', text: 'C2 - Proficient' }
+      ],
+      engRes.optionCandidates
+    ).value,
+    'c1'
+  );
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'basic', text: 'Basic' },
+        { value: 'inter', text: 'Intermediate' },
+        { value: 'adv', text: 'Advanced' },
+        { value: 'nat', text: 'Native' }
+      ],
+      engRes.optionCandidates
+    ).value,
+    'adv'
+  );
+
+  const natLangRes = engine.resolveFieldValue('nativeLanguage', sampleProfile, explicitFields[3]);
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'en', text: 'English' },
+        { value: 'es', text: 'Spanish' },
+        { value: 'fr', text: 'French' }
+      ],
+      natLangRes.optionCandidates
+    ).value,
+    'es'
+  );
+
+  // 4. Paired Language + Proficiency rows (Workday / SmartRecruiters style)
+  const pairedFields = [
+    { tagName: 'select', label: 'Language', groupLabel: 'Languages' },
+    { tagName: 'input', type: 'checkbox', label: 'I am fluent in this language', groupLabel: 'Languages' },
+    { tagName: 'select', label: 'Overall Proficiency', groupLabel: 'Languages' },
+    { tagName: 'select', label: 'Language', groupLabel: 'Languages' },
+    { tagName: 'input', type: 'checkbox', label: 'I am fluent in this language', groupLabel: 'Languages' },
+    { tagName: 'select', label: 'Overall Proficiency', groupLabel: 'Languages' }
+  ];
+  assert.deepEqual(
+    engine.resolveFormClassifications(pairedFields),
+    ['languageSlotSpanish', 'languageFluentYes', 'spanishLevel', 'languageSlotEnglish', 'languageFluentYes', 'englishLevel']
+  );
+  assert.equal(engine.resolveFieldValue('languageSlotSpanish', sampleProfile, pairedFields[0]).value, 'Spanish');
+  assert.equal(engine.resolveFieldValue('languageSlotEnglish', sampleProfile, pairedFields[3]).value, 'English');
+  assert.equal(engine.resolveFieldValue('languageFluentYes', sampleProfile, pairedFields[1]).checked, true);
+});
+
+test('Country of residence across native select, button listbox, searchable combobox, and "Please specify..." prompts', () => {
+  const fields = [
+    { tagName: 'select', label: 'Please specify the country where you reside*' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Please specify the country where you reside*' },
+    { tagName: 'button', type: 'submit', isCustomSelect: true, label: 'Country of residence *' },
+    { tagName: 'input', type: 'text', isCustomSelect: true, label: 'Please specify the country where you reside*' },
+    { tagName: 'input', type: 'search', isCustomSelect: true, label: 'Country*' },
+    { tagName: 'input', type: 'text', isCustomSelect: false, label: 'Please specify the country where you reside*' },
+    { tagName: 'input', type: 'text', isCustomSelect: false, label: 'Other (please specify)' }
+  ];
+
+  const kinds = engine.resolveFormClassifications(fields);
+  assert.deepEqual(kinds, [
+    'country',
+    'country',
+    'country',
+    'country',
+    'country',
+    'country',
+    'customCheck'
+  ]);
+
+  for (let i = 0; i < 6; i++) {
+    const res = engine.resolveFieldValue(kinds[i], sampleProfile, fields[i]);
+    assert.equal(res.value, 'Spain');
+    assert.equal(
+      engine.pickBestOption(
+        [
+          { value: 'FR', text: 'France' },
+          { value: 'ES', text: 'Spain' },
+          { value: 'US', text: 'United States' }
+        ],
+        res.optionCandidates
+      ).value,
+      'ES'
+    );
+    assert.equal(
+      engine.pickBestOption(
+        [
+          { value: 'FRA', text: 'France' },
+          { value: 'ESP', text: 'Reino de España' }
+        ],
+        res.optionCandidates
+      ).value,
+      'ESP'
+    );
+  }
+});
+
+test('Stripe / Greenhouse form fields classify and resolve accurately', () => {
+  const fields = [
+    { tagName: 'input', type: 'text', id: 'first_name', label: 'First Name*' },
+    { tagName: 'input', type: 'text', id: 'last_name', label: 'Last Name*' },
+    { tagName: 'input', type: 'text', id: 'email', label: 'Email*' },
+    { tagName: 'input', type: 'text', id: 'country', isCustomSelect: true, label: 'Country*' },
+    { tagName: 'input', type: 'tel', id: 'phone', label: 'Phone*', hasAdjacentCountryCode: false },
+    { tagName: 'input', type: 'text', id: 'candidate-location', isCustomSelect: true, label: 'Location (City)*' },
+    { tagName: 'input', type: 'text', id: 'school--0', isCustomSelect: true, label: 'School*' },
+    { tagName: 'input', type: 'text', id: 'degree--0', isCustomSelect: true, label: 'Degree*' },
+    { tagName: 'input', type: 'text', id: 'question_69655000', isCustomSelect: true, label: 'Are you authorized to work in Ireland?*' },
+    { tagName: 'input', type: 'text', id: 'question_69655001', isCustomSelect: true, label: 'Will you require Stripe to sponsor you for a work permit now or in the future for working in Ireland?*' },
+    { tagName: 'input', type: 'text', id: 'question_70039102', label: 'Who is your current or previous employer?*' },
+    { tagName: 'input', type: 'text', id: 'question_70039171', label: 'What is your current or previous job title?*' }
+  ];
+
+  const kinds = engine.resolveFormClassifications(fields);
+  assert.deepEqual(kinds, [
+    'firstName',
+    'lastName',
+    'email',
+    'country',
+    'phone',
+    'city',
+    'university',
+    'highestDegree',
+    'authorizedToWork',
+    'requireSponsorship',
+    'currentCompany',
+    'currentTitle'
+  ]);
+
+  // Degree* matches Bachelor's Degree and B.S. options
+  const degRes = engine.resolveFieldValue('highestDegree', sampleProfile, fields[7]);
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: '1', text: "Associate's Degree" },
+        { value: '2', text: "Bachelor's Degree" },
+        { value: '3', text: "Master's Degree" }
+      ],
+      degRes.optionCandidates
+    ).value,
+    '2'
+  );
+
+  // Location (City)* prefers Spain over Colombia/US via composite candidate + Tier 4 token match
+  const cityRes = engine.resolveFieldValue('city', sampleProfile, fields[5]);
+  assert.equal(cityRes.optionCandidates[0], 'Madrid, Spain');
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'co', text: 'Madrid, Cundinamarca, Colombia' },
+        { value: 'es', text: 'Madrid, Community of Madrid, Spain' },
+        { value: 'us', text: 'Madrid, Iowa, United States' }
+      ],
+      cityRes.optionCandidates
+    ).value,
+    'es'
+  );
+
+  // Current or previous employer & job title
+  assert.equal(engine.resolveFieldValue('currentCompany', sampleProfile, fields[10]).value, 'Acme Analytics');
+  assert.equal(engine.resolveFieldValue('currentTitle', sampleProfile, fields[11]).value, 'Software Engineer');
+});
+
+test('Alternative phrasings and dropdown synonym fallbacks (EN/ES)', () => {
+  const cases = [
+    [{ tagName: 'input', type: 'text', label: 'Where do you currently work?' }, 'currentCompany'],
+    [{ tagName: 'input', type: 'text', label: 'Current/Previous Role' }, 'currentTitle'],
+    [{ tagName: 'select', label: 'Are you legally permitted to work in Spain?' }, 'authorizedToWork'],
+    [{ tagName: 'select', label: 'Are you authorized to work without requiring sponsorship?' }, 'authorizedToWork'],
+    [{ tagName: 'select', label: 'Do you require immigration sponsorship?' }, 'requireSponsorship'],
+    [{ tagName: 'select', label: 'Have you ever been employed by Acme?' }, 'workedBefore'],
+    [{ tagName: 'select', label: 'How did you learn about this opportunity?' }, 'referralSource'],
+    [{ tagName: 'input', type: 'text', label: 'Earliest start date / availability' }, 'noticePeriod'],
+    [{ tagName: 'select', label: 'Open to relocation?' }, 'willingToRelocate'],
+    [{ tagName: 'select', label: 'Are you 18 years of age or older?' }, 'over18'],
+    [{ tagName: 'select', label: 'How many years of experience do you have?' }, 'yearsOfExperience'],
+    [{ tagName: 'input', type: 'url', label: 'Personal URL' }, 'portfolio'],
+    [{ tagName: 'select', label: 'Area of study' }, 'fieldOfStudy'],
+    [{ tagName: 'select', label: 'End Year', groupLabel: 'Education' }, 'graduationYear'],
+    [{ tagName: 'input', type: 'text', label: 'Empresa actual o anterior' }, 'currentCompany'],
+    [{ tagName: 'input', type: 'text', label: 'Puesto actual o anterior' }, 'currentTitle']
+  ];
+
+  for (const [field, expected] of cases) {
+    assert.equal(engine.classifyFieldRaw(field), expected, `Failed for label: ${field.label}`);
+  }
+
+  // University bilingual candidates
+  const uniRes = engine.resolveFieldValue('university', sampleProfile, { tagName: 'select', label: 'School' });
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: '1', text: 'Universidad de Valencia' },
+        { value: '2', text: 'Universidad de Madrid' }
+      ],
+      uniRes.optionCandidates
+    ).value,
+    '2'
+  );
+
+  // Field of study fallback to Data Science on closed dropdown
+  const fosRes = engine.resolveFieldValue('fieldOfStudy', sampleProfile, { tagName: 'select', label: 'Discipline' });
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'art', text: 'Fine Arts' },
+        { value: 'ds', text: 'Data Science' },
+        { value: 'law', text: 'Law' }
+      ],
+      fosRes.optionCandidates
+    ).value,
+    'ds'
+  );
+
+  // Referral source fallback to Job Board if LinkedIn is not listed
+  const refRes = engine.resolveFieldValue('referralSource', sampleProfile, { tagName: 'select', label: 'How did you hear about us?' });
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'ev', text: 'University Event' },
+        { value: 'jb', text: 'Online Job Board' },
+        { value: 'ot', text: 'Other' }
+      ],
+      refRes.optionCandidates
+    ).value,
+    'jb'
+  );
+
+  // Years of experience "1 to 3 years" range
+  const yoeRes = engine.resolveFieldValue('yearsOfExperience', sampleProfile, { tagName: 'select', label: 'Years of experience' });
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'a', text: '0 to 1 years' },
+        { value: 'b', text: '1 to 3 years' },
+        { value: 'c', text: '5+ years' }
+      ],
+      yoeRes.optionCandidates
+    ).value,
+    'b'
+  );
+});
+
+test('Street type (ES/EN): resolves to Calle or Street according to question language', () => {
+  const esCases = [
+    { tagName: 'input', type: 'text', label: 'Tipo de vía' },
+    { tagName: 'input', type: 'text', label: 'Tipo de la vía *' },
+    { tagName: 'input', type: 'text', label: 'Tipo vía' },
+    { tagName: 'input', type: 'text', label: 'Clase de vía' },
+    { tagName: 'input', type: 'text', label: 'Tipología de vía' },
+    { tagName: 'input', type: 'text', label: 'Categoría de vía' },
+    { tagName: 'input', type: 'text', label: 'Tipo de calle' },
+    { tagName: 'input', type: 'text', label: 'Sigla de vía' },
+    { tagName: 'input', type: 'text', label: 'Tipo de vía', name: 'street_type' },
+    { tagName: 'input', type: 'text', label: '', id: 'tipo_via' },
+    { tagName: 'input', type: 'text', label: '', name: 'tipoVia' }
+  ];
+
+  for (const field of esCases) {
+    assert.equal(engine.classifyFieldRaw(field), 'streetType', `Expected streetType for ${JSON.stringify(field)}`);
+    const res = engine.resolveFieldValue('streetType', sampleProfile, field);
+    assert.equal(res.value, 'Calle', `Expected Calle for ${JSON.stringify(field)}`);
+  }
+
+  const enCases = [
+    { tagName: 'input', type: 'text', label: 'Street Type' },
+    { tagName: 'input', type: 'text', label: 'Type of street' },
+    { tagName: 'input', type: 'text', label: 'Road Type' },
+    { tagName: 'input', type: 'text', label: 'Type of road' },
+    { tagName: 'input', type: 'text', label: 'Way Type' },
+    { tagName: 'input', type: 'text', label: 'Type of way' },
+    { tagName: 'input', type: 'text', label: 'Thoroughfare Type' },
+    { tagName: 'input', type: 'text', label: 'Street Prefix' },
+    { tagName: 'input', type: 'text', label: 'Street Designator' },
+    { tagName: 'input', type: 'text', label: 'Street Type', name: 'tipo_via' },
+    { tagName: 'input', type: 'text', label: '', id: 'street_type' },
+    { tagName: 'input', type: 'text', label: '', name: 'streetType' }
+  ];
+
+  for (const field of enCases) {
+    assert.equal(engine.classifyFieldRaw(field), 'streetType', `Expected streetType for ${JSON.stringify(field)}`);
+    const res = engine.resolveFieldValue('streetType', sampleProfile, field);
+    assert.equal(res.value, 'Street', `Expected Street for ${JSON.stringify(field)}`);
+  }
+
+  // Dropdown selection for ES & EN street types (full names & abbreviations)
+  const esSelectRes = engine.resolveFieldValue('streetType', sampleProfile, { tagName: 'select', label: 'Tipo de vía' });
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'av', text: 'Avenida' },
+        { value: 'cl', text: 'Calle' },
+        { value: 'pz', text: 'Plaza' }
+      ],
+      esSelectRes.optionCandidates
+    ).value,
+    'cl'
+  );
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'AV', text: 'AV' },
+        { value: 'C', text: 'Camino' },
+        { value: 'CL', text: 'CL' }
+      ],
+      esSelectRes.optionCandidates
+    ).value,
+    'CL'
+  );
+
+  const enSelectRes = engine.resolveFieldValue('streetType', sampleProfile, { tagName: 'select', label: 'Street Type' });
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'ave', text: 'Avenue' },
+        { value: 'rd', text: 'Road' },
+        { value: 'st', text: 'Street' }
+      ],
+      enSelectRes.optionCandidates
+    ).value,
+    'st'
+  );
+
+  // "Address Type" / "Tipo de direccion" (Home/Work) must NOT classify as streetType
+  assert.notEqual(engine.classifyFieldRaw({ tagName: 'select', label: 'Address Type' }), 'streetType');
+  assert.notEqual(engine.classifyFieldRaw({ tagName: 'select', label: 'Tipo de dirección' }), 'streetType');
+});
+
+test('Regression guard: Nombre de vía / Street Name never fills firstName/fullName', () => {
+  const fields = [
+    { tagName: 'input', type: 'text', label: 'Nombre *' },
+    { tagName: 'input', type: 'text', label: 'Primer apellido *' },
+    { tagName: 'input', type: 'text', label: 'Segundo apellido' },
+    { tagName: 'select', label: 'Tipo de vía', groupLabel: 'Dirección' },
+    { tagName: 'input', type: 'text', label: 'Nombre de vía' },
+    { tagName: 'input', type: 'text', label: 'Nombre de la vía' },
+    { tagName: 'input', type: 'text', label: 'Nombre de calle' },
+    { tagName: 'input', type: 'text', label: 'Tu nombre de vía' },
+    { tagName: 'input', type: 'text', label: 'Nombre', groupLabel: 'Dirección' },
+    { tagName: 'input', type: 'text', label: 'Street Name' },
+    { tagName: 'input', type: 'text', label: 'Road Name' },
+    { tagName: 'input', type: 'text', label: '', name: 'nombreVia' },
+    { tagName: 'input', type: 'text', label: '', id: 'street_name' },
+    { tagName: 'input', type: 'text', label: 'Número', groupLabel: 'Dirección' },
+    { tagName: 'input', type: 'text', label: 'Ciudad', groupLabel: 'Dirección' },
+    { tagName: 'input', type: 'text', label: 'Provincia', groupLabel: 'Dirección' },
+    { tagName: 'input', type: 'text', label: 'País', groupLabel: 'Dirección' }
+  ];
+
+  const kinds = engine.resolveFormClassifications(fields);
+  assert.deepEqual(kinds, [
+    'firstName',
+    'firstSurname',
+    'secondSurname',
+    'streetType',
+    'address',
+    'address',
+    'address',
+    'address',
+    'address',
+    'address',
+    'address',
+    'address',
+    'address',
+    'customCheck',
+    'city',
+    'province',
+    'country'
+  ]);
+
+  // With empty address in profile, none of the street name fields resolve to firstName/fullName
+  for (let i = 4; i <= 12; i++) {
+    const res = engine.resolveFieldValue(kinds[i], sampleProfile, fields[i]);
+    assert.equal(res.value, '', `Expected empty address for ${JSON.stringify(fields[i])}`);
+  }
+
+  // Also ensure non-person "Nombre de ..." / "... Name" fields never hit genericName
+  const nonPersonNames = [
+    { tagName: 'input', type: 'text', label: 'Nombre de la ciudad' },
+    { tagName: 'input', type: 'text', label: 'City Name' },
+    { tagName: 'input', type: 'text', label: 'Country Name' },
+    { tagName: 'input', type: 'text', label: 'Nombre del edificio' },
+    { tagName: 'input', type: 'text', label: 'Nombre del idioma' },
+    { tagName: 'input', type: 'text', label: 'Document Name' }
+  ];
+  for (const field of nonPersonNames) {
+    const kind = engine.classifyFieldRaw(field);
+    assert.notEqual(kind, 'genericName', `Should not classify as genericName: ${field.label}`);
+    assert.notEqual(kind, 'fullName', `Should not classify as fullName: ${field.label}`);
+  }
+});
+
+test('Multiple-choice English level test forms: phrasings, option scales, fallbacks, and native-speaker guard', () => {
+  const levelOptions = [
+    { value: 'basic', text: 'Basic' },
+    { value: 'lower_intermediate', text: 'Lower Intermediate' },
+    { value: 'upper_intermediate', text: 'Upper Intermediate' },
+    { value: 'advanced', text: 'Advanced' },
+    { value: 'native_bilingual', text: 'Native/Bilingual' }
+  ];
+
+  // Exact user phrasing + diverse ES/EN formulations (including prompts mentioning country/work)
+  const englishTestFields = [
+    { tagName: 'input', type: 'radio', label: 'What is your current English level?', groupLabel: 'What is your current English level?', options: levelOptions },
+    { tagName: 'input', type: 'radio', label: 'How would you describe your English?', groupLabel: 'How would you describe your English?', options: levelOptions },
+    { tagName: 'input', type: 'radio', label: 'What is your current English level? (Country CEFR standard)', options: levelOptions },
+    { tagName: 'input', type: 'radio', label: 'Dominio actual del inglés', options: levelOptions },
+    { tagName: 'input', type: 'radio', label: 'English (spoken and written)', options: levelOptions },
+    { tagName: 'input', type: 'radio', label: 'Tell us about your English', options: levelOptions }
+  ];
+
+  for (const f of englishTestFields) {
+    assert.equal(engine.classifyFieldRaw(f), 'englishLevel', `Failed classifying: ${f.label}`);
+    const resolved = engine.resolveFieldValue('englishLevel', sampleProfile, f);
+    const picked = engine.pickOptionForResolved(levelOptions, resolved);
+    assert.equal(picked.value, 'advanced', `Failed picking Advanced for: ${f.label}`);
+  }
+
+  // Option scales with CEFR, descriptions, Spanish labels, LinkedIn ILR, and Proficient/Professional fallbacks
+  const engRes = engine.resolveFieldValue('englishLevel', sampleProfile, englishTestFields[0]);
+
+  // Descriptions where lower level mentions "not yet advanced"
+  const descPicked = engine.pickOptionForResolved(
+    [
+      { value: 'upper', text: 'Upper Intermediate - Not yet advanced, comfortable in daily work' },
+      { value: 'adv', text: 'Advanced - Expresses ideas fluently and spontaneously' },
+      { value: 'nat', text: 'Native/Bilingual - Mother tongue' }
+    ],
+    engRes
+  );
+  assert.equal(descPicked.value, 'adv');
+
+  // C1 / Advanced must beat standalone Proficient when both exist
+  const advOverProficient = engine.pickOptionForResolved(
+    [
+      { value: 'basic', text: 'Basic' },
+      { value: 'inter', text: 'Intermediate' },
+      { value: 'c1', text: 'Advanced (C1)' },
+      { value: 'c2', text: 'Proficient' }
+    ],
+    engRes
+  );
+  assert.equal(advOverProficient.value, 'c1');
+
+  // When Advanced/C1 is absent, fallback picks Proficient / Professional
+  const proficientFallback = engine.pickOptionForResolved(
+    [
+      { value: 'basic', text: 'Basic' },
+      { value: 'inter', text: 'Intermediate' },
+      { value: 'prof', text: 'Proficient' },
+      { value: 'nat', text: 'Native/Bilingual' }
+    ],
+    engRes
+  );
+  assert.equal(proficientFallback.value, 'prof');
+
+  const professionalFallback = engine.pickOptionForResolved(
+    [
+      { value: 'basic', text: 'Basic' },
+      { value: 'conv', text: 'Conversational' },
+      { value: 'prof', text: 'Professional' },
+      { value: 'nat', text: 'Native' }
+    ],
+    engRes
+  );
+  assert.equal(professionalFallback.value, 'prof');
+
+  // Spanish test options
+  const esPicked = engine.pickOptionForResolved(
+    [
+      { value: '1', text: 'Básico' },
+      { value: '2', text: 'Intermedio bajo' },
+      { value: '3', text: 'Intermedio alto' },
+      { value: '4', text: 'Avanzado' },
+      { value: '5', text: 'Nativo / Bilingüe' }
+    ],
+    engRes
+  );
+  assert.equal(esPicked.value, '4');
+
+  // Essay textarea mentioning English must NOT be filled with "C1"
+  assert.equal(
+    engine.classifyFieldRaw({ tagName: 'textarea', label: 'Describe your experience teaching English' }),
+    'customCheck'
+  );
+
+  // Native English speaker question must answer No for C1 profile (never wrongly Yes)
+  const nativeEngQ = {
+    tagName: 'input',
+    type: 'radio',
+    label: 'Are you a native English speaker?',
+    options: [{ value: 'yes', text: 'Yes' }, { value: 'no', text: 'No' }]
+  };
+  assert.equal(engine.classifyFieldRaw(nativeEngQ), 'nativeEnglishCheck');
+  const nativeEngRes = engine.resolveFieldValue('nativeEnglishCheck', sampleProfile, nativeEngQ);
+  assert.equal(
+    engine.pickOptionForResolved([{ value: 'yes', text: 'Yes' }, { value: 'no', text: 'No' }], nativeEngRes).value,
+    'no'
+  );
+
+  // Other configured English levels in user profile (B2, Lower Intermediate, Basic, Native)
+  const b2Profile = normalizeProfile({ career: { englishLevel: 'B2' } });
+  const b2Picked = engine.pickOptionForResolved(
+    levelOptions,
+    engine.resolveFieldValue('englishLevel', b2Profile, englishTestFields[0])
+  );
+  assert.equal(b2Picked.value, 'upper_intermediate');
+
+  const b1Profile = normalizeProfile({ career: { englishLevel: 'Lower Intermediate' } });
+  const b1Picked = engine.pickOptionForResolved(
+    levelOptions,
+    engine.resolveFieldValue('englishLevel', b1Profile, englishTestFields[0])
+  );
+  assert.equal(b1Picked.value, 'lower_intermediate');
+
+  const a2Profile = normalizeProfile({ career: { englishLevel: 'Basic' } });
+  const a2Picked = engine.pickOptionForResolved(
+    levelOptions,
+    engine.resolveFieldValue('englishLevel', a2Profile, englishTestFields[0])
+  );
+  assert.equal(a2Picked.value, 'basic');
+
+  const c2Profile = normalizeProfile({ career: { englishLevel: 'Native' } });
+  const c2Picked = engine.pickOptionForResolved(
+    levelOptions,
+    engine.resolveFieldValue('englishLevel', c2Profile, englishTestFields[0])
+  );
+  assert.equal(c2Picked.value, 'native_bilingual');
+});
+
+test('Visa sponsorship and work authorization tipo-test questions (Yes/No and descriptive choices)', () => {
+  const yesNoOpts = [
+    { value: 'yes', text: 'Yes' },
+    { value: 'no', text: 'No' }
+  ];
+
+  const sponsorshipQuestions = [
+    "Do you need, or will you need in the future, visa sponsorship for working in the country where the role you've applied to is located?",
+    'Will you now or in the future require sponsorship for employment visa status?',
+    'Do you require a work permit or visa sponsorship?'
+  ];
+
+  for (const label of sponsorshipQuestions) {
+    const field = { tagName: 'input', type: 'radio', label, groupLabel: label, options: yesNoOpts };
+    assert.equal(engine.classifyFieldRaw(field), 'requireSponsorship', `Failed classifying: ${label}`);
+    const res = engine.resolveFieldValue('requireSponsorship', sampleProfile, field);
+    assert.equal(engine.pickOptionForResolved(yesNoOpts, res).value, 'no');
+  }
+
+  // Descriptive Yes/No options without literal "No" prefix
+  const descVisaField = {
+    tagName: 'input',
+    type: 'radio',
+    label: sponsorshipQuestions[0],
+    options: [
+      { value: 'need', text: 'I will need visa sponsorship' },
+      { value: 'none', text: "I don't need visa sponsorship" }
+    ]
+  };
+  const descVisaRes = engine.resolveFieldValue('requireSponsorship', sampleProfile, descVisaField);
+  assert.equal(engine.pickOptionForResolved(descVisaField.options, descVisaRes).value, 'none');
+
+  // Work authorization tipo-test formulations
+  const authQuestions = [
+    'Are you legally authorized to work in the country where the role is located without visa sponsorship?',
+    'Do you currently have permission to work in Spain?',
+    'Can you legally work in the country where this position is located?'
+  ];
+  for (const label of authQuestions) {
+    const field = { tagName: 'input', type: 'radio', label, groupLabel: label, options: yesNoOpts };
+    assert.equal(engine.classifyFieldRaw(field), 'authorizedToWork', `Failed classifying: ${label}`);
+    const res = engine.resolveFieldValue('authorizedToWork', sampleProfile, field);
+    assert.equal(engine.pickOptionForResolved(yesNoOpts, res).value, 'yes');
+  }
+});
+
+test('Phone country code with flag emojis, separated Workday topology, and Phone Extension guard', () => {
+  const fields = [
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Country Phone Code*' },
+    { tagName: 'input', type: 'text', label: 'Phone Number*', hasAdjacentCountryCode: true },
+    { tagName: 'input', type: 'text', label: 'Phone Extension' }
+  ];
+  assert.deepEqual(engine.resolveFormClassifications(fields), ['phoneCountryCode', 'phone', null]);
+
+  const codeRes = engine.resolveFieldValue('phoneCountryCode', sampleProfile, fields[0]);
+  assert.deepEqual(codeRes.searchTerms, ['+34', 'Spain', 'España']);
+
+  // Flag emoji + prefix only
+  assert.equal(
+    engine.pickOptionForResolved(
+      [
+        { value: 'us', text: '🇺🇸 +1' },
+        { value: 'es', text: '🇪🇸 +34' },
+        { value: 'gb', text: '🇬🇧 +44' }
+      ],
+      codeRes
+    ).value,
+    'es'
+  );
+
+  // Flag emoji + Country + prefix
+  assert.equal(
+    engine.pickOptionForResolved(
+      [
+        { value: 'us', text: '🇺🇸 United States (+1)' },
+        { value: 'es', text: '🇪🇸 Spain (+34)' }
+      ],
+      codeRes
+    ).value,
+    'es'
+  );
+
+  // Canary Islands (ES) +34 must not beat Spain (ES) +34
+  assert.equal(
+    engine.pickOptionForResolved(
+      [
+        { value: 'ic', text: 'Canary Islands (ES) +34' },
+        { value: 'es', text: 'Spain (ES) +34' }
+      ],
+      codeRes
+    ).value,
+    'es'
+  );
+
+  // Phone Number strips +34 when adjacent/separated Country Phone Code is present
+  assert.equal(engine.resolveFieldValue('phone', sampleProfile, fields[1]).value, '600 123 456');
+});
+
+test('Worked before tipo-test questions (Have You Worked For xxx Before? and variants) default to No', () => {
+  const yesNoOpts = [
+    { value: 'yes', text: 'Yes' },
+    { value: 'no', text: 'No' }
+  ];
+  const workedBeforePrompts = [
+    'Have You Worked For Acme Before?',
+    'Have you worked for Stripe Inc. previously?',
+    'Have you worked at Google in the past?',
+    'Have you ever worked for us or any of our subsidiaries?',
+    'Were you employed by Meta?',
+    'Have you worked for this company?',
+    '¿Has trabajado para Acme antes?',
+    '¿Has trabajado anteriormente en esta empresa?'
+  ];
+
+  for (const label of workedBeforePrompts) {
+    const field = { tagName: 'input', type: 'radio', label, groupLabel: label, options: yesNoOpts };
+    assert.equal(engine.classifyFieldRaw(field), 'workedBefore', `Failed classifying: ${label}`);
+    const res = engine.resolveFieldValue('workedBefore', sampleProfile, field);
+    assert.equal(engine.pickOptionForResolved(yesNoOpts, res).value, 'no');
+  }
+
+  // "I haven't" / "No, I haven't" variants
+  const havenOpts = [
+    { value: 'y', text: 'Yes, I have' },
+    { value: 'n', text: "No, I haven't" }
+  ];
+  const res = engine.resolveFieldValue('workedBefore', sampleProfile, {
+    tagName: 'input',
+    type: 'radio',
+    label: 'Have You Worked For Acme Before?'
+  });
+  assert.equal(engine.pickOptionForResolved(havenOpts, res).value, 'n');
+
+  // Regression guard: experience-duration question must NOT classify as workedBefore
+  assert.notEqual(
+    engine.classifyFieldRaw({ tagName: 'input', type: 'text', label: 'How many years have you worked with Python?' }),
+    'workedBefore'
+  );
+  assert.notEqual(
+    engine.classifyFieldRaw({ tagName: 'input', type: 'radio', label: 'Have you worked with React before?' }),
+    'workedBefore'
+  );
+});
+
+test('Highest degree completed vs completed-or-expected (Master 2027) and (Expected) Year of Graduation', () => {
+  assert.equal(sampleProfile.career.highestDegree, 'bachelors');
+  assert.equal(sampleProfile.career.graduationYear, '2025');
+  assert.equal(sampleProfile.career.expectedDegree, 'masters');
+  assert.equal(sampleProfile.career.expectedGraduationYear, '2027');
+
+  const degreeOptions = [
+    { value: 'hs', text: 'High School / GED' },
+    { value: 'bs', text: "Bachelor's Degree" },
+    { value: 'ms', text: "Master's Degree" },
+    { value: 'mba', text: 'MBA' },
+    { value: 'phd', text: 'Doctorate / PhD' }
+  ];
+
+  // Exact user-reported questions resolve to Master's and 2027
+  const expectedDegreePrompts = [
+    'Which is the highest degree you have completed (or expect to complete)?*',
+    'What is the highest degree you have completed or expect to complete?',
+    'Highest level of education completed or in progress',
+    'Highest degree obtained or expected',
+    'Which degree are you currently pursuing?',
+    'Titulación máxima completada o en curso'
+  ];
+  for (const label of expectedDegreePrompts) {
+    const field = { tagName: 'select', label, options: degreeOptions };
+    assert.equal(engine.classifyFieldRaw(field), 'expectedHighestDegree', `Failed classifying: ${label}`);
+    const res = engine.resolveFieldValue('expectedHighestDegree', sampleProfile, field);
+    assert.equal(res.value, /titulaci/i.test(label) ? 'Máster universitario' : "Master's Degree");
+    assert.equal(engine.pickOptionForResolved(degreeOptions, res).value, 'ms', `Failed picking Master's for: ${label}`);
+  }
+
+  // Master's (M.Sc., M.A.) beats standalone MBA when both appear
+  const msOverMba = engine.pickOptionForResolved(
+    [
+      { value: 'bs', text: "Bachelor's Degree" },
+      { value: 'mba', text: 'MBA' },
+      { value: 'ms', text: "Master's Degree (M.Sc., M.A.)" }
+    ],
+    engine.resolveFieldValue('expectedHighestDegree', sampleProfile, { tagName: 'select', label: expectedDegreePrompts[0] })
+  );
+  assert.equal(msOverMba.value, 'ms');
+
+  // Completed-only prompts continue to resolve to Bachelor's and 2025
+  const completedDegreePrompts = [
+    'What is the highest degree you have completed?',
+    'Highest degree completed',
+    'Highest level of education completed'
+  ];
+  for (const label of completedDegreePrompts) {
+    const field = { tagName: 'select', label, options: degreeOptions };
+    assert.equal(engine.classifyFieldRaw(field), 'highestDegree', `Failed classifying: ${label}`);
+    const res = engine.resolveFieldValue('highestDegree', sampleProfile, field);
+    assert.equal(engine.pickOptionForResolved(degreeOptions, res).value, 'bs');
+  }
+
+  // (Expected) Year of Graduation across text, select, month, and date inputs
+  const expectedYearPrompts = [
+    '(Expected) Year of Graduation*',
+    'Expected Year of Graduation',
+    'Expected Graduation Year',
+    'Anticipated Graduation Year',
+    'When do you expect to graduate?',
+    'Año previsto de graduación'
+  ];
+  for (const label of expectedYearPrompts) {
+    const textField = { tagName: 'input', type: 'text', label };
+    assert.equal(engine.classifyFieldRaw(textField), 'expectedGraduationYear', `Failed classifying: ${label}`);
+    assert.equal(engine.resolveFieldValue('expectedGraduationYear', sampleProfile, textField).value, '2027');
+  }
+
+  const yearSelect = {
+    tagName: 'select',
+    label: '(Expected) Year of Graduation*',
+    options: [
+      { value: '2025', text: '2025' },
+      { value: '2026', text: '2026' },
+      { value: '2027', text: '2027' },
+      { value: '2028+', text: '2028+' }
+    ]
+  };
+  const yearRes = engine.resolveFieldValue('expectedGraduationYear', sampleProfile, yearSelect);
+  assert.equal(engine.pickOptionForResolved(yearSelect.options, yearRes).value, '2027');
+  assert.equal(
+    engine.resolveFieldValue('expectedGraduationYear', sampleProfile, { tagName: 'input', type: 'month', label: 'Expected Graduation Date' }).value,
+    '2027-06'
+  );
+
+  // Form-level alignment: standalone expected-degree form aligns plain Year/University/Field of Study,
+  // while Greenhouse form with both School*/Degree* and custom expected questions keeps each accurate.
+  const standaloneForm = [
+    { tagName: 'select', label: 'Which is the highest degree you have completed (or expect to complete)?*' },
+    { tagName: 'input', type: 'text', label: 'University*' },
+    { tagName: 'input', type: 'text', label: 'Field of study*' },
+    { tagName: 'input', type: 'text', label: 'Year of Graduation*' }
+  ];
+  assert.deepEqual(engine.resolveFormClassifications(standaloneForm), [
+    'expectedHighestDegree',
+    'expectedUniversity',
+    'expectedFieldOfStudy',
+    'expectedGraduationYear'
+  ]);
+  assert.equal(engine.resolveFieldValue('expectedUniversity', sampleProfile, standaloneForm[1]).value, 'Open University (OU)');
+  assert.equal(engine.resolveFieldValue('expectedFieldOfStudy', sampleProfile, standaloneForm[2]).value, 'Cybersecurity and Privacy');
+  assert.equal(engine.resolveFieldValue('expectedGraduationYear', sampleProfile, standaloneForm[3]).value, '2027');
+
+  const mixedForm = [
+    { tagName: 'input', type: 'text', label: 'School*' },
+    { tagName: 'select', label: 'Degree*' },
+    { tagName: 'select', label: 'End Year', groupLabel: 'Education' },
+    { tagName: 'select', label: 'Which is the highest degree you have completed (or expect to complete)?*' },
+    { tagName: 'input', type: 'text', label: '(Expected) Year of Graduation*' }
+  ];
+  assert.deepEqual(engine.resolveFormClassifications(mixedForm), [
+    'university',
+    'highestDegree',
+    'graduationYear',
+    'expectedHighestDegree',
+    'expectedGraduationYear'
+  ]);
+
+  // If user clears expectedDegree / expectedGraduationYear, falls back cleanly to completed education
+  const noExpectedProfile = normalizeProfile(Object.assign({}, sampleProfile, {
+    career: Object.assign({}, sampleProfile.career, {
+      expectedDegree: '',
+      expectedUniversity: '',
+      expectedFieldOfStudy: '',
+      expectedGraduationYear: ''
+    })
+  }));
+  const fallbackDegRes = engine.resolveFieldValue('expectedHighestDegree', noExpectedProfile, standaloneForm[0]);
+  assert.equal(engine.pickOptionForResolved(degreeOptions, fallbackDegRes).value, 'bs');
+  assert.equal(engine.resolveFieldValue('expectedGraduationYear', noExpectedProfile, standaloneForm[3]).value, '2025');
+});
+
+test('Workday language blocks: I am fluent + Comprehension/Overall/Reading/Speaking/Writing ONLY under a language', () => {
+  const wdProfOpts = [
+    { value: '1', text: '1 - Beginner' },
+    { value: '2', text: '2 - Intermediate' },
+    { value: '3', text: '3 - Advanced' },
+    { value: '4', text: '4 - Fluent' },
+    { value: '5', text: '5 - Native' }
+  ];
+
+  // 1. Workday two-row language section with customSelect buttons (no groupLabel!)
+  const workdayTwoLangs = [
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Language*', ariaLabel: 'Language* Select One', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'input', type: 'checkbox', label: 'I am fluent in this language.', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Comprehension*', ariaLabel: 'Comprehension* Select One', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Overall*', ariaLabel: 'Overall* Select One', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Reading*', ariaLabel: 'Reading* Select One', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Speaking*', ariaLabel: 'Speaking* Select One', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Writing*', ariaLabel: 'Writing* Select One', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Language*', ariaLabel: 'Language* Select One', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'input', type: 'checkbox', label: 'I am fluent in this language.', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Comprehension*', ariaLabel: 'Comprehension* Select One', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Overall*', ariaLabel: 'Overall* Select One', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Reading*', ariaLabel: 'Reading* Select One', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Speaking*', ariaLabel: 'Speaking* Select One', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Writing*', ariaLabel: 'Writing* Select One', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    // Extra 3rd empty row must stay unfilled
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Language*', ariaLabel: 'Language* Select One', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'input', type: 'checkbox', label: 'I am fluent in this language.', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Overall*', ariaLabel: 'Overall* Select One', sectionHeader: 'Languages', sectionKey: 'sec:1|languages' },
+    // Same labels in a DIFFERENT section of the form must NOT be filled!
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Comprehension*', sectionHeader: 'Application Questions', sectionKey: 'sec:2|application questions' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Overall*', sectionHeader: 'Application Questions', sectionKey: 'sec:2|application questions' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Reading*', sectionHeader: 'Application Questions', sectionKey: 'sec:2|application questions' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Speaking*', sectionHeader: 'Application Questions', sectionKey: 'sec:2|application questions' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Writing*', sectionHeader: 'Application Questions', sectionKey: 'sec:2|application questions' },
+    { tagName: 'input', type: 'checkbox', label: 'I am fluent in this language.', sectionHeader: 'Application Questions', sectionKey: 'sec:2|application questions' }
+  ];
+
+  const kinds = engine.resolveFormClassifications(workdayTwoLangs, sampleProfile);
+  assert.deepEqual(kinds, [
+    'languageSlotSpanish', 'languageFluentYes', 'spanishLevel', 'spanishLevel', 'spanishLevel', 'spanishLevel', 'spanishLevel',
+    'languageSlotEnglish', 'languageFluentYes', 'englishLevel', 'englishLevel', 'englishLevel', 'englishLevel', 'englishLevel',
+    null, null, 'customCheck',
+    'customCheck', 'customCheck', 'customCheck', 'customCheck', 'customCheck', null
+  ]);
+
+  const spanLevelRes = engine.resolveFieldValue('spanishLevel', sampleProfile, workdayTwoLangs[2]);
+  assert.equal(engine.pickOptionForResolved(wdProfOpts, spanLevelRes).value, '5');
+  // Spanish fallback when "Native" option is absent on a Workday scale
+  assert.equal(
+    engine.pickOptionForResolved(
+      [{ value: '1', text: 'Basic' }, { value: '2', text: 'Intermediate' }, { value: '3', text: 'Fluent' }],
+      spanLevelRes
+    ).value,
+    '3'
+  );
+
+  const engLevelRes = engine.resolveFieldValue('englishLevel', sampleProfile, workdayTwoLangs[9]);
+  assert.equal(engine.pickOptionForResolved(wdProfOpts, engLevelRes).value, '3');
+
+  // 2. Standalone Comprehension/Overall/Reading/Speaking/Writing outside a language (without any Language field)
+  const nonLangForm = [
+    { tagName: 'input', type: 'text', label: 'First Name*' },
+    { tagName: 'input', type: 'checkbox', label: 'I am fluent in this language.' },
+    { tagName: 'select', label: 'Comprehension*' },
+    { tagName: 'select', label: 'Overall*' },
+    { tagName: 'select', label: 'Reading*' },
+    { tagName: 'select', label: 'Speaking*' },
+    { tagName: 'select', label: 'Writing*' }
+  ];
+  assert.deepEqual(
+    engine.resolveFormClassifications(nonLangForm, sampleProfile),
+    ['firstName', null, 'customCheck', 'customCheck', 'customCheck', 'customCheck', 'customCheck']
+  );
+  for (let i = 2; i < nonLangForm.length; i++) {
+    assert.equal(engine.classifyFieldRaw(nonLangForm[i]), 'customCheck');
+    assert.equal(engine.resolveFieldValue('customCheck', sampleProfile, nonLangForm[i]), null);
+  }
+
+  // 3. Flat form without sectionKeys: non-language field or duplicate subrole closes the language block
+  const flatMixedForm = [
+    { tagName: 'select', label: 'Language*' },
+    { tagName: 'input', type: 'checkbox', label: 'I am fluent in this language.' },
+    { tagName: 'select', label: 'Overall*' },
+    { tagName: 'select', label: 'Overall*' }, // duplicate Overall -> closes block
+    { tagName: 'select', label: 'Writing*' },
+    { tagName: 'select', label: 'Language*' },
+    { tagName: 'select', label: 'Reading*' },
+    { tagName: 'input', type: 'text', label: 'University*' }, // non-language field -> closes block
+    { tagName: 'select', label: 'Speaking*' },
+    { tagName: 'select', label: 'Writing*' }
+  ];
+  assert.deepEqual(engine.resolveFormClassifications(flatMixedForm, sampleProfile), [
+    'languageSlotSpanish', 'languageFluentYes', 'spanishLevel',
+    'customCheck', 'customCheck',
+    'languageSlotEnglish', 'englishLevel',
+    'university', 'customCheck', 'customCheck'
+  ]);
+
+  // 4. Pre-filled Language slots (e.g. row 1 already has English, row 2 is empty -> picks Spanish; French row is untouched)
+  const prefilledForm = [
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Language*', currentValue: 'French' },
+    { tagName: 'input', type: 'checkbox', label: 'I am fluent in this language.' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Overall*' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Language*', currentValue: 'English' },
+    { tagName: 'input', type: 'checkbox', label: 'I am fluent in this language.' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Comprehension*' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Language*', currentValue: '' },
+    { tagName: 'input', type: 'checkbox', label: 'I am fluent in this language.' },
+    { tagName: 'button', type: 'button', isCustomSelect: true, label: 'Writing*' }
+  ];
+  assert.deepEqual(engine.resolveFormClassifications(prefilledForm, sampleProfile), [
+    null, null, 'customCheck',
+    'languageSlotEnglish', 'languageFluentYes', 'englishLevel',
+    'languageSlotSpanish', 'languageFluentYes', 'spanishLevel'
+  ]);
+
+  // 5. Explicit language heading (e.g. <h3>English</h3>) without Language dropdown, and non-fluent profile guard
+  const headingForm = [
+    { tagName: 'input', type: 'checkbox', label: 'I am fluent in this language.', sectionHeader: 'English', sectionKey: 'sec:en' },
+    { tagName: 'select', label: 'Comprehension*', sectionHeader: 'English', sectionKey: 'sec:en' },
+    { tagName: 'select', label: 'Overall*', sectionHeader: 'English', sectionKey: 'sec:en' },
+    { tagName: 'select', label: 'Writing*', sectionHeader: 'French', sectionKey: 'sec:fr' }
+  ];
+  assert.deepEqual(engine.resolveFormClassifications(headingForm, sampleProfile), [
+    'languageFluentYes', 'englishLevel', 'englishLevel', 'customCheck'
+  ]);
+
+  const b1Profile = normalizeProfile({ career: { englishLevel: 'B1' } });
+  assert.deepEqual(engine.resolveFormClassifications(headingForm, b1Profile), [
+    null, 'englishLevel', 'englishLevel', 'customCheck'
+  ]);
+});
+
+test('Semantic generalization for immigration/sponsorship and worked-before across rephrasings, tone, and ES/EN', () => {
+  const yesNoOpts = [
+    { value: 'yes', text: 'Yes' },
+    { value: 'no', text: 'No' }
+  ];
+
+  const sponsorshipVariants = [
+    'Do you need, or will you need in the future, any immigration-related support or sponsorship from xxx in order to begin the employment at the work location? *',
+    'Do you need, or will you need in the future, any immigration-related support from Acme in order to begin employment?',
+    'Will you require immigration assistance or relocation permit support now or later?',
+    'Will you need the company to petition for your work authorization?',
+    'Does your employment require a work permit?',
+    'Necesitaras apoyo o gestion migratoria por parte de la empresa para empezar a trabajar?',
+    'Requeriras que la compania tramite tu permiso de trabajo o visado?'
+  ];
+
+  for (const label of sponsorshipVariants) {
+    const field = { tagName: 'input', type: 'radio', label, groupLabel: label, options: yesNoOpts };
+    assert.equal(engine.classifyFieldRaw(field), 'requireSponsorship', `Expected requireSponsorship for: ${label}`);
+    const res = engine.resolveFieldValue('requireSponsorship', sampleProfile, field);
+    assert.equal(engine.pickOptionForResolved(yesNoOpts, res).value, 'no');
+  }
+
+  const authorizedVariants = [
+    'Are you legally authorized to work in Spain without needing any immigration-related support or sponsorship?',
+    'Can you begin employment here without requiring employer visa support?',
+    'Are you legally permitted to work in the country and do not require visa sponsorship?',
+    'Do you currently hold a valid work permit?',
+    'Estas habilitado para trabajar en Espana sin necesidad de apoyo migratorio o patrocinio?'
+  ];
+
+  for (const label of authorizedVariants) {
+    const field = { tagName: 'input', type: 'radio', label, groupLabel: label, options: yesNoOpts };
+    assert.equal(engine.classifyFieldRaw(field), 'authorizedToWork', `Expected authorizedToWork for: ${label}`);
+    const res = engine.resolveFieldValue('authorizedToWork', sampleProfile, field);
+    assert.equal(engine.pickOptionForResolved(yesNoOpts, res).value, 'yes');
+  }
+
+  // Non-sponsorship status prompt must NOT blindly answer "No"
+  assert.notEqual(
+    engine.classifyFieldRaw({ tagName: 'input', type: 'text', label: 'What is your current immigration status?' }),
+    'requireSponsorship'
+  );
+
+  const workedBeforeVariants = [
+    'Have you been previously employed at xxxxx? *',
+    'Did you previously work at Acme?',
+    'Are you a current or former employee of Acme (or any of its affiliates)?',
+    'Are you a previous employee of our organization?',
+    'Have you ever been an employee, intern, or contractor at Acme?',
+    'Have you ever worked in any capacity for our company or its subsidiaries?',
+    'Were you employed with Acme at any point in the past?',
+    'Has trabajado alguna vez para nuestra compania o alguna de sus filiales?',
+    'Has sido empleado o colaborador de Acme anteriormente?',
+    'Has tenido alguna relacion laboral previa con Acme?',
+    'Trabajaste antes en esta empresa?'
+  ];
+
+  for (const label of workedBeforeVariants) {
+    const field = { tagName: 'input', type: 'radio', label, groupLabel: label, options: yesNoOpts };
+    assert.equal(engine.classifyFieldRaw(field), 'workedBefore', `Expected workedBefore for: ${label}`);
+    const res = engine.resolveFieldValue('workedBefore', sampleProfile, field);
+    assert.equal(engine.pickOptionForResolved(yesNoOpts, res).value, 'no');
+  }
+
+  // Guards against false positives for workedBefore
+  const workedBeforeNegatives = [
+    { tagName: 'input', type: 'text', label: 'How many years have you worked with Python?' },
+    { tagName: 'input', type: 'radio', label: 'Have you worked with React before?' },
+    { tagName: 'input', type: 'radio', label: 'Have you worked for 3 years with Kubernetes?' },
+    { tagName: 'input', type: 'radio', label: 'Have you worked at a startup before?' },
+    { tagName: 'input', type: 'radio', label: 'Have you worked for a consulting firm previously?' },
+    { tagName: 'textarea', label: 'Why do you want to work for this company?' },
+    { tagName: 'input', type: 'radio', label: 'Why do you want to work here?' },
+    { tagName: 'input', type: 'radio', label: 'Is this your first time working at Acme?' }
+  ];
+  for (const field of workedBeforeNegatives) {
+    assert.notEqual(
+      engine.classifyFieldRaw(field),
+      'workedBefore',
+      `Should NOT classify as workedBefore: ${field.label}`
+    );
+  }
+  assert.equal(
+    engine.classifyFieldRaw({ tagName: 'input', type: 'text', label: 'Who is your current or former employer?' }),
+    'currentCompany'
+  );
+
+  // Alternative Yes/No option phrasings
+  const wasNotRes = engine.resolveFieldValue('workedBefore', sampleProfile, {
+    tagName: 'input',
+    type: 'radio',
+    label: 'Were you previously employed at Acme?'
+  });
+  assert.equal(
+    engine.pickOptionForResolved(
+      [{ value: 'y', text: 'Yes, I was' }, { value: 'n', text: 'No, I was not' }],
+      wasNotRes
+    ).value,
+    'n'
+  );
+
+  const supportRes = engine.resolveFieldValue('requireSponsorship', sampleProfile, {
+    tagName: 'input',
+    type: 'radio',
+    label: sponsorshipVariants[1]
+  });
+  assert.equal(
+    engine.pickOptionForResolved(
+      [{ value: 'need', text: 'I will need immigration support' }, { value: 'none', text: 'I do not need immigration support' }],
+      supportRes
+    ).value,
+    'none'
+  );
+  assert.equal(
+    engine.pickOptionForResolved(
+      [{ value: 'req', text: 'Support required' }, { value: 'noreq', text: 'No support required' }],
+      supportRes
+    ).value,
+    'noreq'
+  );
+});

@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Job Autofill Local</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div>
+        <h1>Job Autofill</h1>
+        <p class="subtitle">100% local · ES / EN · Atajo: Alt+Shift+F</p>
+      </div>
+      <span id="profileBadge" class="badge">Cargando...</span>
+    </header>
+
+    <div class="controls">
+      <button id="fillBtn" class="btn-primary">Rellenar formulario</button>
+
+      <label class="toggle-row">
+        <input type="checkbox" id="overwriteToggle">
+        <span>Sobrescribir campos ya rellenos</span>
+      </label>
+
+      <div class="field-row">
+        <label for="phoneMode">Formato de telefono</label>
+        <select id="phoneMode">
+          <option value="">Auto (detectar del formulario)</option>
+          <option value="intl_spaces">+34 6XX XXX XXX</option>
+          <option value="intl_compact">+346XXXXXXXX</option>
+          <option value="local_spaces">6XX XXX XXX (sin prefijo)</option>
+          <option value="local_compact">6XXXXXXXX (solo digitos)</option>
+        </select>
+      </div>
+    </div>
+
+    <div id="resultBox" class="result hidden"></div>
+
+    <footer class="footer">
+      <button id="clearBtn" class="btn-secondary">Limpiar marcas</button>
+      <button id="optionsBtn" class="btn-secondary">Configurar perfil</button>
+    </footer>
+  </div>
+
+  <script src="../core/profile.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

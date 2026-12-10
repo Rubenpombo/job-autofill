@@ -1,0 +1,2667 @@
+// Deterministic bilingual (ES/EN) field classification and value resolution engine.
+// Pure JS (no DOM mutation) so it works both in the browser content script and in Node.js unit tests.
+
+(function (root) {
+  'use strict';
+
+  function normalizeText(str) {
+    if (!str) return '';
+    return String(str)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[_/\\|]+/g, ' ')
+      .replace(/[^a-z0-9+.#@\s-]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function detectLanguage(text) {
+    const norm = normalizeText(text);
+    const esSignals = [
+      'nombre', 'apellido', 'apellidos', 'telefono', 'movil', 'correo',
+      'ciudad', 'provincia', 'pais', 'codigo postal', 'direccion', 'domicilio',
+      'ubicacion', 'residencia', 'localidad', 'poblacion', 'municipio',
+      'comunidad autonoma', 'nacionalidad', 'calle', 'piso', 'puerta',
+      'tipo de via', 'tipo de la via', 'tipo via', 'tipo-via', 'tipovia',
+      'clase de via', 'clase de la via', 'clase via', 'tipologia de via',
+      'categoria de via', 'sigla de via', 'sigla via', 'siglas de via', 'siglas via',
+      'prefijo de via', 'nombre de via', 'nombre de la via', 'nombre via',
+      'nombre-via', 'nombrevia', 'denominacion de la via', 'denominacion via', 'via publica',
+      'genero', 'sexo', 'autorizado', 'permiso de trabajo', 'visado',
+      'patrocinio', 'salario', 'disponibilidad', 'incorporacion', 'preaviso',
+      'privacidad', 'politica', 'aceptar', 'como nos conociste',
+      'trabajado anteriormente', 'reubicacion', 'espanol', 'espana', 'ingles',
+      'idioma', 'idiomas', 'nativo', 'nativa', 'castellano', 'lengua materna',
+      'empresa actual', 'puesto actual', 'anos de experiencia', 'universidad',
+      'titulacion', 'estudios', 'carnet de conducir', 'permiso de conducir'
+    ];
+    let score = 0;
+    for (const s of esSignals) {
+      if (norm.includes(s)) score += 1;
+    }
+    return score > 0 ? 'es' : 'en';
+  }
+
+  function buildSearchBlob(field) {
+    const parts = [
+      field.label || '',
+      field.ariaLabel || '',
+      field.placeholder || '',
+      field.title || '',
+      field.name || '',
+      field.id || '',
+      field.autocomplete || '',
+      field.dataAutomationId || '',
+      field.dataTestId || '',
+      field.groupLabel || ''
+    ];
+    return normalizeText(parts.join(' '));
+  }
+
+  function toSemanticText(str) {
+    return normalizeText(str).replace(/-/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function hasAny(text, patterns) {
+    for (const p of patterns) {
+      if (p instanceof RegExp) {
+        if (p.test(text)) return true;
+      } else if (text.includes(p)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isConditionalFollowUp(blob, tag, type, isCustomSelect) {
+    if (isCustomSelect) return false;
+    const isFreeText = tag === 'textarea' || (tag === 'input' && (!type || type === 'text'));
+    if (!isFreeText) return false;
+    if (
+      hasAny(blob, [
+        'if other', 'if you selected', 'self-describe', 'self describe',
+        'if you answered', 'si seleccionaste', 'si respondiste', 'si has respondido',
+        'other please specify', 'otro especificar'
+      ])
+    ) {
+      return true;
+    }
+    const startsWithQuestion = /^(do you|are you|will you|have you|can you|tienes|estas|requieres|necesitas)\b/.test(blob);
+    if (!startsWithQuestion) {
+      return hasAny(blob, [
+        'if yes', 'if applicable', 'en caso afirmativo', 'si la respuesta es si',
+        'please explain', 'please describe', 'provide details'
+      ]);
+    }
+    return false;
+  }
+
+  function cleanDigits(str) {
+    return String(str || '').replace(/\D/g, '');
+  }
+
+  function formatPhoneDigits(digits, withSpaces) {
+    if (!withSpaces) return digits;
+    if (digits.length === 9) {
+      return digits.slice(0, 3) + ' ' + digits.slice(3, 6) + ' ' + digits.slice(6);
+    }
+    if (digits.length === 10) {
+      return digits.slice(0, 3) + ' ' + digits.slice(3, 6) + ' ' + digits.slice(6);
+    }
+    return digits.replace(/(\d{3})(?=\d)/g, '$1 ').trim();
+  }
+
+  function formatPhone(profile, field, options) {
+    const personal = profile.personal || {};
+    const rawNumber = cleanDigits(personal.phoneNumber || '');
+    if (!rawNumber) return '';
+
+    const rawCode = String(personal.phoneCountryCode || '+34').trim();
+    const codeDigits = cleanDigits(rawCode);
+    const codeWithPlus = codeDigits ? '+' + codeDigits : '';
+
+    let localDigits = rawNumber;
+    if (codeDigits && rawNumber.startsWith(codeDigits) && rawNumber.length > 9) {
+      localDigits = rawNumber.slice(codeDigits.length);
+    }
+
+    const modeOverride = (options && options.phoneFormatOverride) || personal.phoneDefaultMode || 'auto';
+    if (modeOverride === 'intl_spaces') {
+      return (codeWithPlus ? codeWithPlus + ' ' : '') + formatPhoneDigits(localDigits, true);
+    }
+    if (modeOverride === 'intl_compact') {
+      return codeWithPlus + localDigits;
+    }
+    if (modeOverride === 'local_spaces') {
+      return formatPhoneDigits(localDigits, true);
+    }
+    if (modeOverride === 'local_compact') {
+      return localDigits;
+    }
+
+    const placeholder = String(field.placeholder || '');
+    const pattern = String(field.pattern || '');
+    const maxLen = Number(field.maxLength) > 0 ? Number(field.maxLength) : 0;
+    const hasAdjacentCode = Boolean(field.hasAdjacentCountryCode);
+
+    let includePrefix = !hasAdjacentCode;
+    let includeSpaces = true;
+
+    if (hasAdjacentCode) {
+      includePrefix = false;
+    } else if (placeholder.includes('+')) {
+      includePrefix = true;
+    } else if (maxLen > 0 && maxLen <= localDigits.length) {
+      includePrefix = false;
+    } else if (/^\^?\[0-9\]\{9\}\$?$/.test(pattern) || /^\^?\\d\{9\}\$?$/.test(pattern)) {
+      includePrefix = false;
+    }
+
+    if (
+      pattern &&
+      (pattern.includes('[0-9]') || pattern.includes('\\d')) &&
+      !pattern.includes(' ') &&
+      !pattern.includes('\\s')
+    ) {
+      includeSpaces = false;
+    }
+    if (placeholder) {
+      const hasSpaceOrDash = /[\s-]/.test(placeholder.replace(/\+\d+\s?/, ''));
+      const hasManyDigits = /\d{6,}/.test(placeholder);
+      if (hasManyDigits && !hasSpaceOrDash) {
+        includeSpaces = false;
+      }
+    }
+
+    if (maxLen > 0) {
+      const candidateIntlSpaces = (codeWithPlus ? codeWithPlus + ' ' : '') + formatPhoneDigits(localDigits, true);
+      const candidateIntlCompact = codeWithPlus + localDigits;
+      const candidateLocalSpaces = formatPhoneDigits(localDigits, true);
+      if (includePrefix && includeSpaces && candidateIntlSpaces.length > maxLen) {
+        if (candidateIntlCompact.length <= maxLen) {
+          includeSpaces = false;
+        } else if (candidateLocalSpaces.length <= maxLen) {
+          includePrefix = false;
+        } else {
+          includePrefix = false;
+          includeSpaces = false;
+        }
+      } else if (includePrefix && !includeSpaces && candidateIntlCompact.length > maxLen) {
+        includePrefix = false;
+      } else if (!includePrefix && includeSpaces && candidateLocalSpaces.length > maxLen) {
+        includeSpaces = false;
+      }
+    }
+
+    if (includePrefix && codeWithPlus) {
+      return includeSpaces
+        ? codeWithPlus + ' ' + formatPhoneDigits(localDigits, true)
+        : codeWithPlus + localDigits;
+    }
+    return formatPhoneDigits(localDigits, includeSpaces);
+  }
+
+  function getNormalizedOptions(field) {
+    if (!field || !Array.isArray(field.options)) return [];
+    return field.options
+      .map((opt) => {
+        if (opt && typeof opt === 'object') {
+          return {
+            text: normalizeText(opt.text || ''),
+            value: normalizeText(opt.value || '')
+          };
+        }
+        return { text: normalizeText(opt), value: '' };
+      })
+      .filter((o) => o.text || o.value);
+  }
+
+  function hasLanguageProficiencyOptions(field) {
+    const opts = getNormalizedOptions(field);
+    if (opts.length < 2) return false;
+    const rx = /\b(basic|basico|basica|beginner|principiante|elementary|lower intermediate|pre intermediate|intermediate|intermedio|upper intermediate|intermedio alto|advanced|avanzado|avanzada|fluent|fluido|fluida|proficient|native|nativo|nativa|bilingual|bilingue|a1|a2|b1|b2|c1|c2|full professional|professional working|limited working|lengua materna|mother tongue)\b/;
+    let hits = 0;
+    for (const o of opts) {
+      if (rx.test(o.text) || rx.test(o.value)) {
+        hits++;
+      }
+    }
+    return hits >= 2;
+  }
+
+  function hasLanguageNameOptions(field) {
+    const opts = getNormalizedOptions(field);
+    if (opts.length === 0) return false;
+    const rx = /\b(english|ingles|spanish|espanol|castellano|french|frances|german|aleman|italian|italiano|portuguese|portugues)\b/;
+    return opts.some((o) => rx.test(o.text) || rx.test(o.value));
+  }
+
+  function isWorkedBeforeQuestion(sem, tag) {
+    if (!sem) return false;
+    if (tag === 'textarea' || /^(?:why|por\s+que|describe|explain|tell\s+us)\b/.test(sem)) {
+      return false;
+    }
+    if (
+      /\b(?:how\s+many|how\s+long|number\s+of\s+(?:years|months)|years?\s+(?:of\s+)?experience|months?\s+(?:of\s+)?experience|cuantos?\s+anos|cuanto\s+tiempo|duracion)\b/.test(sem) ||
+      /\b(?:first\s+time|primera\s+vez)\b/.test(sem)
+    ) {
+      return false;
+    }
+    if (
+      /\b(?:work|worked|working|employed|trabajado|trabajaste)\s+(?:for|por|durante)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|more\s+than|at\s+least|over|less\s+than|mas\s+de|menos\s+de|al\s+menos|uno|dos|tres|cuatro|cinco)\s+(?:year|years|month|months|week|weeks|ano|anos|mes|meses)\b/.test(sem)
+    ) {
+      return false;
+    }
+
+    const hasGroupOrgRef =
+      /\b(?:subsidiar\w*|affiliat\w*|parent\s+company|sister\s+company|group\s+compan\w*|related\s+compan\w*|associated\s+compan\w*|filial\w*|afiliad\w*|matriz)\b/.test(sem);
+
+    if (
+      !hasGroupOrgRef &&
+      /\b(?:work|worked|working|employed|employee|contractor|intern|worker|consultant|trabajado|trabajaste|empleado|empleada|contratado|contratada)\s+(?:for|at|in|of|para|en|de)\s+(?:an?\s+|una?\s+|other\s+|another\s+|similar\s+|otra?\s+)/.test(sem)
+    ) {
+      return false;
+    }
+
+    if (
+      /\b(?:rehire|re\s+hire|exempleado|exempleados)\b/.test(sem) ||
+      /\b(?:former|previous|past|prior|ex|current\s+or\s+former|antiguo|antigua|anterior|actual\s+o\s+anterior)\s+(?:employee|employees|worker|workers|staff|intern|interns|contractor|contractors|member|empleado|empleada|empleados|trabajador|trabajadora|colaborador|colaboradora|becario|becaria)\b/.test(sem) ||
+      /\bcurrent\s+or\s+former(?!\s+(?:employer|company|organization|organisation|title|role|position|salary|manager|supervisor))\b/.test(sem)
+    ) {
+      return true;
+    }
+
+    const hasSelfOrgRef =
+      hasGroupOrgRef ||
+      /\b(?:for\s+us|with\s+us|by\s+us|to\s+us|worked\s+here|work\s+here|working\s+here|employed\s+here|this\s+company|our\s+company|this\s+organi[sz]ation|our\s+organi[sz]ation|this\s+employer|this\s+firm|our\s+firm|our\s+group|this\s+group|our\s+team|our\s+business|our\s+payroll|con\s+nosotros|para\s+nosotros|aqui|esta\s+empresa|nuestra\s+empresa|esta\s+compania|nuestra\s+compania|esta\s+organizacion|nuestra\s+organizacion|este\s+grupo|nuestro\s+grupo|nuestra\s+plantilla)\b/.test(sem);
+    const hasWorkOrEmpPredicate =
+      /\b(?:work|worked|working|employ\w*|staff|intern\w*|contractor\w*|payroll|engaged|position|role|capacity|trabaj\w*|emplead\w*|contratad\w*|colabor\w*|becari\w*|formado\s+parte|relacion\s+laboral|prestado\s+servicios)\b/.test(sem);
+    const hasPastOrPriorCue =
+      /\b(?:previously|previous|prior|before|ever|in\s+the\s+past|past|former|formerly|earlier|been|were\s+you|did\s+you|have\s+you|had\s+you|antes|anteriormente|previamente|previa|previo|alguna\s+vez|en\s+el\s+pasado|con\s+anterioridad|trabajado|trabajaste|colaborado|colaboraste|fuiste|has\s+sido|hayas\s+sido|has\s+estado|estuviste|sido)\b/.test(sem);
+
+    if (hasSelfOrgRef && hasWorkOrEmpPredicate && hasPastOrPriorCue) {
+      return true;
+    }
+
+    if (
+      /\b(?:previously|ever|formerly|also)\s+employed\b/.test(sem) ||
+      /\b(?:have\s+you|had\s+you|were\s+you|are\s+you(?:\s+currently\s+or\s+(?:have\s+you\s+been|previously|formerly))?)\s+(?:ever\s+|previously\s+)?(?:been\s+)?employed\b/.test(sem) ||
+      /\bemployed\s+(?:by|at|with)\b/.test(sem) ||
+      /\b(?:been|were\s+you|are\s+you)\s+(?:an?\s+)?(?:employee|contractor|intern|worker|consultant|staff\s+member)(?:[^.?]{0,60}?)\s+(?:of|at|for|with)\b/.test(sem) ||
+      /\b(?:fuiste|has\s+sido|hayas\s+sido|eres\s+o\s+has\s+sido|has\s+estado|estuviste)\s+(?:anteriormente\s+|previamente\s+)?(?:empleado|empleada|contratado|contratada|trabajador|trabajadora|becario|becaria|colaborador|colaboradora)\b/.test(sem) ||
+      /\brelacion\s+laboral\s+(?:previa|anterior)\s+con\b/.test(sem)
+    ) {
+      return true;
+    }
+
+    const hasCompanyTargetWork =
+      /\b(?:work|worked|working|trabajado|trabajaste|trabajas|colaborado|colaboraste)\s+(?:previously\s+|ever\s+|before\s+|antes\s+|anteriormente\s+|previamente\s+|alguna\s+vez\s+)?(?:for|at|para|en)\b/.test(sem);
+    const hasTemporalOrQuestionFraming =
+      /\b(?:previously|before|ever|in\s+the\s+past|prior|earlier|formerly|antes|anteriormente|previamente|alguna\s+vez|en\s+el\s+pasado|con\s+anterioridad|have\s+you|had\s+you|did\s+you|has\s+trabajado|trabajaste|has\s+colaborado|colaboraste)\b/.test(sem);
+
+    return hasCompanyTargetWork && hasTemporalOrQuestionFraming;
+  }
+
+  function classifyFieldRaw(field) {
+    const type = (field.type || '').toLowerCase();
+    const tag = (field.tagName || '').toLowerCase();
+    const blob = buildSearchBlob(field);
+    const ac = normalizeText(field.autocomplete || '');
+    const autoId = normalizeText(field.dataAutomationId || '');
+
+    if (['password', 'hidden', 'file', 'reset', 'image'].includes(type)) {
+      return null;
+    }
+    if (!field.isCustomSelect && ['submit', 'button', 'search'].includes(type)) {
+      return null;
+    }
+    if (hasAny(blob, ['captcha', 'recaptcha', 'hcaptcha', 'turnstile', 'password', 'contrasena', 'clave'])) {
+      return null;
+    }
+
+    // 1. Privacy / GDPR / Accuracy consent (checkboxes, and selects/radios when unambiguous)
+    const isMarketingCheckbox = hasAny(blob, [
+      'newsletter', 'marketing', 'promocion', 'comercial', 'future opportunities',
+      'talent community', 'alerts', 'alertas', 'job alerts'
+    ]);
+    if (type === 'checkbox') {
+      if (isMarketingCheckbox) {
+        return null;
+      }
+      if (
+        hasAny(blob, [
+          'privacy', 'privacidad', 'gdpr', 'rgpd', 'data protection', 'proteccion de datos',
+          'terms', 'terminos', 'condiciones', 'consent', 'consiento', 'acepto', 'i agree',
+          'acknowledge', 'politica de datos'
+        ])
+      ) {
+        return 'privacyConsent';
+      }
+      if (hasAny(blob, [
+        'fluent in this language', 'i am fluent in this language',
+        'fluido en este idioma', 'domino este idioma', 'hablo este idioma con fluidez',
+        'nivel fluido en este idioma'
+      ])) {
+        return 'languageFluentCheck';
+      }
+      return null;
+    }
+
+    // Conditional follow-up text boxes ("If yes, please explain", "If other, specify")
+    if (isConditionalFollowUp(blob, tag, type, Boolean(field.isCustomSelect))) {
+      return 'customCheck';
+    }
+
+    if (
+      !isMarketingCheckbox &&
+      (tag === 'select' || field.isCustomSelect || type === 'radio') &&
+      hasAny(blob, [
+        'privacy', 'privacidad', 'gdpr', 'rgpd', 'data protection', 'proteccion de datos',
+        'privacy policy', 'politica de privacidad', 'politica de datos',
+        'certify that', 'true and accurate', 'terms and conditions', 'terminos y condiciones'
+      ])
+    ) {
+      return 'privacyConsent';
+    }
+
+    // 2. Email
+    if (
+      type === 'email' ||
+      ac === 'email' ||
+      autoId.includes('email') ||
+      hasAny(blob, ['email', 'e-mail', 'correo electronico', 'correo'])
+    ) {
+      return 'email';
+    }
+
+    // 3. Phone country code selector vs phone number vs phone device type
+    if (
+      !hasAny(blob, ['sin prefijo', 'sin codigo de pais', 'without country code', 'without prefix', 'no prefix']) &&
+      (
+        autoId.includes('countryphonecode') ||
+        autoId.includes('phonecode') ||
+        hasAny(blob, [
+          'country code', 'phone code', 'dial code', 'calling code',
+          'codigo de pais', 'prefijo', 'indicativo'
+        ])
+      )
+    ) {
+      return 'phoneCountryCode';
+    }
+    if (hasAny(blob, ['device type', 'phone type', 'tipo de telefono'])) {
+      return 'phoneDeviceType';
+    }
+    if (
+      type === 'tel' ||
+      ac === 'tel' ||
+      ac === 'tel-national' ||
+      autoId.includes('phonenumber') ||
+      hasAny(blob, ['phone', 'telephone', 'mobile', /\bcell\b/, 'cellphone', 'telefono', 'movil', 'celular'])
+    ) {
+      if (!hasAny(blob, ['extension'])) {
+        return 'phone';
+      }
+      return null;
+    }
+
+    // 4. Links
+    if (hasAny(blob, ['linkedin'])) return 'linkedin';
+    const hasGithubLink = hasAny(blob, ['github', 'gitlab']);
+    const isCompanyWebsite = hasAny(blob, [
+      'company website', 'employer website', 'business website', 'organization website',
+      'web de la empresa', 'sitio web de la empresa'
+    ]);
+    const rawLinkText = [field.label, field.ariaLabel, field.placeholder, field.title].filter(Boolean).join(' ');
+    const hasPortfolioWithGithub =
+      hasGithubLink &&
+      !isCompanyWebsite &&
+      (hasAny(blob, ['portfolio', 'portafolio', 'personal website', 'personal site', 'personal url', 'online portfolio']) ||
+        /\b(github|gitlab)\s+(or|o)\s+(website|web|site|sitio web|pagina web|homepage)\b/.test(blob) ||
+        /\b(website|web|site|sitio web|pagina web|homepage)\s+(or|o)\s+(github|gitlab)\b/.test(blob) ||
+        /(github|gitlab)\s*[/|]\s*(website|web|site|portfolio|portafolio|homepage)/i.test(rawLinkText) ||
+        /(website|web|site|portfolio|portafolio|homepage)\s*[/|]\s*(github|gitlab)/i.test(rawLinkText));
+    if (hasPortfolioWithGithub) return 'portfolioOrGithub';
+    if (hasGithubLink) return 'github';
+    if (
+      hasAny(blob, [
+        'other website', 'other site', 'other url', 'other link',
+        'additional website', 'additional url', 'secondary website', 'another website',
+        'otra web', 'otro sitio web', 'otra url', 'otro enlace'
+      ])
+    ) {
+      return 'otherWebsite';
+    }
+    if (
+      !isCompanyWebsite &&
+      hasAny(blob, [
+        'portfolio', 'portafolio', 'personal website', 'personal site', 'personal url',
+        'online portfolio', 'homepage', 'website', 'sitio web', 'pagina web', 'web personal'
+      ])
+    ) {
+      return 'portfolio';
+    }
+
+    // 5. Name fields
+    if (hasAny(blob, ['preferred name', 'nombre preferido', 'nickname'])) {
+      return 'preferredName';
+    }
+    if (
+      ac === 'additional-name' ||
+      autoId.includes('middlename') ||
+      hasAny(blob, ['middle name', 'middlename', 'segundo nombre'])
+    ) {
+      return 'middleName';
+    }
+    if (
+      hasAny(blob, [
+        'second surname', 'second last name', 'maternal surname',
+        'segundo apellido', 'apellido 2', '2o apellido', '2 apellido'
+      ])
+    ) {
+      return 'secondSurname';
+    }
+    if (
+      hasAny(blob, [
+        'first surname', 'paternal surname',
+        'primer apellido', 'apellido 1', '1er apellido', '1 apellido'
+      ])
+    ) {
+      return 'firstSurname';
+    }
+    if (
+      ac === 'family-name' ||
+      autoId.includes('lastname') ||
+      hasAny(blob, ['last name', 'lastname', 'surname', 'family name', 'apellidos', 'apellido'])
+    ) {
+      return 'lastName';
+    }
+    if (
+      ac === 'given-name' ||
+      autoId.includes('firstname') ||
+      hasAny(blob, ['first name', 'firstname', 'given name', 'forename'])
+    ) {
+      return 'firstName';
+    }
+    if (
+      ac === 'name' ||
+      (hasAny(blob, ['full name', 'fullname', 'nombre completo', 'nombre y apellidos', 'your name', 'tu nombre']) &&
+        !hasAny(blob, [/\bvia\b/, /\bvias\b/, 'street', 'calle', /\broad\b/, 'address', 'direccion', 'domicilio']))
+    ) {
+      return 'fullName';
+    }
+    if (
+      /\b(name|nombre)\b/.test(blob) &&
+      !hasAny(blob, [
+        'company', 'empresa', 'employer', 'empleador', 'school', 'universidad',
+        'university', 'institution', 'degree', 'user', 'usuario', 'account', 'cuenta',
+        'file', 'archivo', 'project', 'proyecto', 'reference', 'referencia',
+        'referrer', 'referral', 'recruiter', 'friend', 'colleague',
+        'contacto', 'contact name', 'recomendador', 'conocido',
+        'manager', 'supervisor', 'emergency', 'emergencia', 'bank', 'banco',
+        /\bvia\b/, /\bvias\b/, 'nombrevia', 'nombre-via', 'street', 'streetname', 'street-name',
+        'calle', /\broad\b/, 'avenue', 'avenida', 'plaza', 'paseo', 'camino', 'carretera',
+        'thoroughfare', 'address', 'direccion', 'domicilio', 'residence', 'residencia',
+        'ubicacion', 'location', 'building', 'edificio', 'urbanizacion', 'bloque', 'portal',
+        'escalera', 'piso', 'puerta', 'apartment', 'suite', 'postal', /\bzip\b/,
+        'city', 'ciudad', /\btown\b/, 'localidad', 'poblacion', 'municipio', 'municipality',
+        'provincia', 'province', 'country', 'pais', 'denominacion',
+        'document', 'documento', 'certificate', 'certificado', 'certification', 'certificacion',
+        'language', 'idioma', 'course', 'curso', 'titulacion', 'carrera', 'especialidad',
+        'department', 'departamento', 'job name', 'role name', 'position name',
+        'nombre del puesto', 'nombre del cargo', 'nombre de la oferta',
+        'father', 'mother', 'padre', 'madre', 'spouse', 'conyuge', 'partner', 'pareja',
+        'beneficiary', 'beneficiario', 'witness', 'testigo',
+        'domain', 'dominio', 'website', 'sitio web', 'brand', 'marca',
+        'product', 'producto', 'device', 'dispositivo', 'maiden', 'soltera'
+      ])
+    ) {
+      return 'genericName';
+    }
+
+    // 6. Screening, Legal & EEO questions
+    const sem = toSemanticText(blob);
+    const hasWithoutSponsorshipNegation =
+      /\b(?:without|sin|no\s+(?:requieres?|requerir|necesitas?|necesitar)|independent\s+of)(?:\s+[a-z0-9]+){0,8}\s+(?:sponsor\w*|visas?|visados?|immigr\w*|migratori\w*|inmigracion|extranjeria|patrocin\w*|esponsor\w*|work\s+permits?|permisos?\s+de\s+trabajo)\b/.test(sem) ||
+      /\b(?:do\s+not|don\s*t|dont|not)(?:\s+[a-z0-9]+){0,2}\s+(?:need|require)(?:\s+[a-z0-9]+){0,4}\s+(?:sponsor\w*|visas?|visados?|immigr\w*|migratori\w*|patrocin\w*|work\s+permits?)\b/.test(sem);
+    const hasWorkEligibilityConcept =
+      /\b(?:authorized|authorised|eligible|permitted|entitled|right\s+to\s+work|legally|legal\s+right|able\s+to\s+work|allowed\s+to\s+work|can\s+you\s+work|work\s+in|work\s+at|begin\s+(?:the\s+)?employment|autorizad\w*|habilitad\w*|derecho\s+a\s+trabajar|trabajar\s+(?:en|legalmente))\b/.test(sem);
+
+    if (hasWithoutSponsorshipNegation && hasWorkEligibilityConcept) {
+      return 'authorizedToWork';
+    }
+
+    const hasExplicitSponsorship =
+      /\b(?:sponsor\w*|patrocin\w*|esponsor\w*)\b/.test(sem) &&
+      !/\b(?:event|corporate|academic|thesis|research)\s+sponsor\w*\b/.test(sem);
+    const hasNeedOrSupportCue =
+      /\b(?:need\w*|requir\w*|obtain\w*|seek\w*|request\w*|depend\w*|rely|relying|support\w*|assist\w*|aid|help|petition\w*|fil(?:e|ing)|transfer\w*|necesit\w*|requer\w*|precis\w*|solicit\w*|tramit\w*|gestion\w*|apoy\w*|asist\w*|ayud\w*)\b/.test(sem);
+    const hasImmigrationOrPermitTarget =
+      /\b(?:visas?|visados?|immigr\w*|migratori\w*|inmigracion|extranjeria|work\s+permits?|employment\s+permits?|residence\s+permits?|permisos?\s+de\s+trabajo|permisos?\s+de\s+residencia|h\s*1\s*b|blue\s+card|tarjeta\s+azul)\b/.test(sem);
+    const hasWorkAuthNeed =
+      /\b(?:need\w*|requir\w*|obtain\w*|support\w*|assist\w*|necesit\w*|requer\w*|tramit\w*|gestion\w*|apoy\w*)(?:\s+[a-z0-9]+){0,6}\s+(?:work\s+authori[sz]ation|employment\s+authori[sz]ation|autorizacion\s+(?:de|para)\s+trabaj\w*)\b/.test(sem);
+
+    if (hasExplicitSponsorship || (hasNeedOrSupportCue && hasImmigrationOrPermitTarget) || hasWorkAuthNeed) {
+      return 'requireSponsorship';
+    }
+
+    const hasWorkAuthorizationConcept =
+      /\b(?:right\s+to\s+work|permission\s+to\s+work|work\s+authori[sz]ation|employment\s+authori[sz]ation|work\s+permit|autorizacion\s+(?:de|para)\s+trabajar|autorizacion\s+laboral|permiso\s+de\s+trabajo|derecho\s+a\s+trabajar)\b/.test(sem) ||
+      (/\b(?:authorized|authorised|eligible|permitted|entitled|legally|autorizad\w*|habilitad\w*|legalmente)\b/.test(sem) &&
+        /\b(?:to\s+work|for\s+work|for\s+employment|work\s+in|work\s+at|work\s+legally|legally\s+work|trabajar|empleo)\b/.test(sem)) ||
+      (/\b(?:can\s+you|are\s+you\s+able\s+to|puedes)\b/.test(sem) && /\b(?:legally\s+work|work\s+legally|trabajar\s+legalmente)\b/.test(sem));
+
+    if (hasWorkAuthorizationConcept) {
+      return 'authorizedToWork';
+    }
+    if (
+      hasAny(blob, [
+        'non-compete', 'non compete', 'noncompete',
+        'non-solicitation', 'non solicitation', 'nonsolicitation',
+        'restrictive covenant', 'restrictive agreement',
+        'limit your ability to perform', 'prevent you from performing', 'prohibit you from working',
+        'pacto de no competencia', 'acuerdo de no competencia', 'clausula de no competencia',
+        'pacto de permanencia', 'exclusividad laboral', 'limitaciones contractuales'
+      ]) ||
+      (blob.includes('confidentiality') &&
+        hasAny(blob, [
+          'other agreement', 'limit your ability', 'bound by', 'subject to',
+          'former employer', 'previous employer', 'prior employer', 'do you have any'
+        ]))
+    ) {
+      return 'nonCompeteAgreement';
+    }
+    if (
+      hasAny(blob, [
+        'pronoun', 'pronouns', 'pronombre', 'pronombres',
+        'he him', 'she her', 'they them'
+      ])
+    ) {
+      return 'pronouns';
+    }
+    if (hasAny(blob, ['gender', 'genero', /\bsex\b/, /\bsexo\b/, 'gender identity', 'identidad de genero'])) {
+      return 'gender';
+    }
+    if (hasAny(blob, ['veteran', 'military service', 'protected veteran'])) {
+      return 'veteranStatus';
+    }
+    if (hasAny(blob, ['disability', 'disabled', 'discapacidad', 'minusvalia'])) {
+      return 'disabilityStatus';
+    }
+    if (hasAny(blob, [/\brace\b/, 'ethnicity', 'hispanic', 'latino', 'etnia', 'origen etnico'])) {
+      return 'ethnicity';
+    }
+    if (hasAny(blob, ['driving license', 'driver license', 'drivers license', 'carnet de conducir', 'permiso de conducir'])) {
+      return 'drivingLicense';
+    }
+    if (
+      hasAny(blob, [
+        'relocate', 'relocation', 'open to relocating', 'willingness to relocate',
+        'reubicacion', 'reubicar', 'dispuesto a reubicarte', 'cambiar de residencia',
+        'disponibilidad para cambiar de residencia', 'traslado'
+      ])
+    ) {
+      return 'willingToRelocate';
+    }
+    if (
+      hasAny(blob, [
+        'work mode', 'work model', 'work arrangement', 'remote', 'hybrid', 'on-site', 'onsite',
+        'modalidad', 'modelo de trabajo', 'teletrabajo', 'presencial'
+      ]) && (tag === 'select' || field.isCustomSelect || type === 'radio')
+    ) {
+      return 'workMode';
+    }
+    if (
+      hasAny(blob, [
+        'notice period', 'preaviso', 'plazo de preaviso', 'availability', 'disponibilidad',
+        'start date', 'earliest start date', 'available start date', 'when are you available',
+        'how soon can you start', 'fecha de incorporacion', 'cuando podrias incorporarte',
+        'disponibilidad de incorporacion', 'disponibilidad para empezar', 'when can you start'
+      ])
+    ) {
+      return 'noticePeriod';
+    }
+    if (
+      hasAny(blob, [
+        'salary', 'compensation', 'salario', 'expectativa salarial', 'banda salarial',
+        'rango salarial', 'pretension salarial', 'salario deseado', 'salario bruto',
+        'remuneracion', 'desired pay', 'expected pay', 'pay expectation', 'retribucion', 'sueldo'
+      ])
+    ) {
+      return 'salaryExpectation';
+    }
+    if (
+      hasAny(blob, [
+        'how did you hear', 'where did you hear', 'how did you learn about',
+        'how did you find out', 'where did you find', 'how did you discover',
+        'what led you to apply', 'referral source', 'application source',
+        'como nos conociste', 'como encontraste', 'donde viste esta oferta',
+        'donde nos encontraste', 'como te enteraste', 'por que medio', 'como supiste de'
+      ])
+    ) {
+      return 'referralSource';
+    }
+    if (isWorkedBeforeQuestion(sem, tag)) {
+      return 'workedBefore';
+    }
+    if (
+      hasAny(blob, [
+        'at least 18', '18 years', '18 years of age', '18 or older', 'over 18',
+        'legal age', 'legal working age', 'of legal age', 'minimum age',
+        'mayor de 18', 'mayor de edad', 'edad minima'
+      ])
+    ) {
+      return 'over18';
+    }
+
+    // 7. Career, Education & Languages
+    const normLabel = normalizeText(field.label || '');
+    const normGroup = normalizeText(field.groupLabel || '');
+    const hasLangGroup = hasAny(normGroup, ['language', 'languages', 'idioma', 'idiomas']);
+    const hasProfOptions = hasLanguageProficiencyOptions(field);
+    const hasLangNameOptions = hasLanguageNameOptions(field);
+    const isTextarea = tag === 'textarea';
+    const isTechLanguage = hasAny(blob, [
+      'programming', 'programacion', 'coding', 'software', 'scripting',
+      'computer language', 'tech stack', 'framework', 'sign language', 'body language'
+    ]);
+    const isStrictIdentityOrLegal = hasAny(blob, [
+      'nationality', 'nacionalidad', 'citizenship', 'ciudadania', 'citizen', 'ciudadano',
+      'passport', 'pasaporte'
+    ]);
+    const isNationalityOrLegal =
+      isStrictIdentityOrLegal ||
+      hasAny(blob, [
+        'country', 'pais', 'work permit', 'permiso de trabajo',
+        'authorized to work', 'visa', 'visado', 'residence', 'residencia'
+      ]);
+    const isLanguageEssayPrompt =
+      isTextarea &&
+      hasAny(blob, ['explain', 'why', 'describe your experience', 'teach', 'teaching', 'translate', 'translation']);
+    const languageLevelQualifiers = [
+      'level', 'nivel', 'proficiency', 'fluency', 'fluidez', 'cefr', 'mcer',
+      'overall', 'reading', 'writing', 'speaking', 'listening', 'comprehension',
+      'lectura', 'escritura', 'oral', 'escrito', 'spoken', 'written',
+      'comprension', 'auditiva', 'lectora', 'habla', 'escrita', 'general', 'global',
+      'idioma', 'language', 'skill', 'competencia', 'fluent', 'fluido',
+      'dominio', 'conocimiento', 'conocimientos', 'knowledge', 'command',
+      'ability', 'capability', 'competency', 'rate', 'rating', 'grado',
+      'conversational', 'business', 'basic', 'basico', 'intermediate', 'intermedio',
+      'advanced', 'avanzado', 'b1', 'b2', 'c1', 'c2'
+    ];
+
+    if (!isTechLanguage && !isStrictIdentityOrLegal) {
+      if (
+        hasAny(blob, [
+          'native english speaker', 'hablante nativo de ingles',
+          'is english your native', 'is english your first language', 'is english your mother tongue',
+          'es el ingles tu lengua materna', 'es el ingles tu idioma nativo'
+        ])
+      ) {
+        return 'nativeEnglishCheck';
+      }
+      if (
+        hasAny(blob, [
+          'native language', 'mother tongue', 'first language', 'primary language',
+          'idioma nativo', 'lengua materna', 'idioma materno', 'primer idioma'
+        ])
+      ) {
+        return 'nativeLanguage';
+      }
+      const hasExplicitEnglishLevelCue = hasAny(blob, [
+        'english level', 'english proficiency', 'nivel de ingles', 'nivel actual de ingles',
+        'english fluency', 'english language', 'idioma ingles', 'ingles nivel', 'nivel ingles',
+        'english skills', 'level of english', 'proficiency in english',
+        'fluent in english', 'speak english', 'hablas ingles',
+        'dominio de ingles', 'dominio del ingles', 'conocimiento de ingles', 'conocimientos de ingles',
+        'competencia en ingles', 'command of english', 'english command', 'english competence'
+      ]);
+      const hasEnglishToken = hasAny(blob, [/\benglish\b/, /\bingles\b/]);
+      if (
+        !isLanguageEssayPrompt &&
+        (
+          hasExplicitEnglishLevelCue ||
+          (!isNationalityOrLegal &&
+            (
+              /^(english|ingles)(\s*\*)?$/.test(normLabel) ||
+              (hasLangGroup && hasEnglishToken) ||
+              (hasEnglishToken && (hasProfOptions || (!isTextarea && hasAny(blob, languageLevelQualifiers))))
+            ))
+        )
+      ) {
+        return 'englishLevel';
+      }
+      const hasExplicitSpanishLevelCue = hasAny(blob, [
+        'spanish level', 'spanish proficiency', 'nivel de espanol', 'nivel de castellano',
+        'nivel actual de espanol', 'spanish fluency', 'spanish language', 'idioma espanol',
+        'espanol nivel', 'nivel espanol', 'spanish skills', 'level of spanish', 'proficiency in spanish',
+        'fluent in spanish', 'speak spanish', 'hablas espanol',
+        'dominio de espanol', 'dominio del espanol', 'conocimiento de espanol', 'conocimientos de espanol',
+        'competencia en espanol', 'command of spanish', 'spanish command'
+      ]);
+      const hasSpanishToken = hasAny(blob, [/\bspanish\b/, /\bespanol\b/, /\bcastellano\b/]);
+      if (
+        !isLanguageEssayPrompt &&
+        (
+          hasExplicitSpanishLevelCue ||
+          (!isNationalityOrLegal &&
+            (
+              /^(spanish|espanol|castellano)(\s*\*)?$/.test(normLabel) ||
+              (hasLangGroup && hasSpanishToken) ||
+              (hasSpanishToken && (hasProfOptions || (!isTextarea && hasAny(blob, languageLevelQualifiers))))
+            ))
+        )
+      ) {
+        return 'spanishLevel';
+      }
+      if (hasAny(blob, [
+        'fluent in this language', 'i am fluent in this language',
+        'fluido en este idioma', 'domino este idioma', 'hablo este idioma con fluidez',
+        'nivel fluido en este idioma'
+      ])) {
+        return 'languageFluentCheck';
+      }
+      if (
+        tag !== 'textarea' &&
+        !hasAny(blob, [
+          'technical', 'software', 'coding', 'programming', 'education', 'estudios',
+          'degree', 'titulacion', 'experience', 'experiencia',
+          'languages spoken', 'spoken languages', 'idiomas hablados', 'language skill', 'language skills'
+        ]) &&
+        (
+          hasAny(blob, [
+            'language proficiency', 'language level', 'language fluency',
+            'nivel de idioma', 'nivel del idioma',
+            'cefr level', 'nivel mcer'
+          ]) ||
+          ((hasLangGroup || hasAny(blob, [/\blanguage\b/, /\blanguages\b/, /\bidioma\b/, /\bidiomas\b/])) &&
+            (
+              (hasProfOptions && !hasLangNameOptions) ||
+              hasAny(blob, [
+                /\bproficiency\b/, /\bfluency\b/, /\bfluidez\b/,
+                /\blevel\b/, /\bnivel\b/, /\boverall\b/, /\breading\b/, /\bwriting\b/, /\bspeaking\b/,
+                /\blistening\b/, /\bcomprehension\b/, /\blectura\b/, /\bescritura\b/, /\boral\b/,
+                /\bhablado\b/, /\bescrito\b/, /\bspoken\b/, /\bwritten\b/
+              ])
+            ))
+        )
+      ) {
+        return 'languageProficiency';
+      }
+      if (
+        !hasAny(blob, [
+          'application language', 'preferred language', 'preferred language for',
+          'communication language', 'correspondence language', 'interview language',
+          'ui language', 'email language', 'website language',
+          'idioma de comunicacion', 'idioma de correspondencia', 'idioma preferido'
+        ]) &&
+        hasAny(blob, [
+          'language skill', 'language skills', 'languages spoken', 'spoken languages',
+          'known languages', 'foreign languages', 'what languages', 'which languages',
+          'habilidades linguisticas', 'conocimiento de idiomas', 'que idiomas', 'cuales idiomas',
+          /\bidiomas\b/, /\bidioma\b/, /\blanguages\b/, /\blanguage\b/
+        ])
+      ) {
+        return 'languages';
+      }
+    }
+    if (
+      hasAny(blob, [
+        'current company', 'current employer', 'current or previous employer',
+        'current or former employer', 'current or former company',
+        'current previous employer', 'current or previous company', 'current previous company',
+        'present or most recent employer', 'current or most recent employer',
+        'current or most recent company', 'current organization', 'where do you currently work',
+        'employer name', 'company name', 'most recent company', 'most recent employer',
+        'empresa actual', 'empresa actual o anterior', 'ultima empresa',
+        'empleador actual', 'empleador actual o anterior'
+      ])
+    ) {
+      return 'currentCompany';
+    }
+    if (
+      hasAny(blob, [
+        'current title', 'current role', 'job title', 'headline',
+        'current or previous title', 'current previous title',
+        'current or previous role', 'current previous role',
+        'current or previous position', 'current previous position',
+        'most recent title', 'most recent role', 'most recent position',
+        'current position', 'present title', 'puesto actual', 'puesto actual o anterior',
+        'cargo actual', 'cargo actual o anterior', 'posicion actual', 'rol actual'
+      ])
+    ) {
+      return 'currentTitle';
+    }
+    if (
+      hasAny(blob, [
+        'years of experience', 'years experience', 'total experience',
+        'how many years of experience', 'relevant experience', 'work experience years',
+        'total years of professional experience', 'anos de experiencia',
+        'experiencia laboral', 'experiencia profesional'
+      ])
+    ) {
+      return 'yearsOfExperience';
+    }
+    const isExpectedEducationCue = hasAny(blob, [
+      'or expect', 'expect to complete', 'expect to earn', 'expect to obtain', 'expect to graduate',
+      'expected to graduate', 'when will you graduate', 'esperas graduarte',
+      'esperas completar', 'espera completar', 'esperas finalizar',
+      'expected', 'anticipated', 'estimated', 'projected',
+      'completed or in progress', 'or in progress', 'in progress',
+      'currently pursuing', 'or pursuing', 'pursuing', 'working towards',
+      'en curso', 'por completar', 'cursando',
+      'previsto', 'prevista', 'esperado', 'esperada', 'estimado', 'estimada'
+    ]);
+    if (
+      hasAny(blob, [
+        'graduation year', 'year of graduation', 'expected graduation',
+        'anticipated graduation', 'estimated graduation',
+        'expect to graduate', 'expected to graduate', 'when will you graduate',
+        'year of completion', 'expected completion',
+        'ano de graduacion', 'ano de finalizacion', 'fecha de graduacion',
+        'ano previsto de graduacion', 'ano esperado de graduacion', 'cuando esperas graduarte'
+      ]) ||
+      (hasAny(normGroup, ['education', 'educacion', 'formacion']) &&
+        hasAny(blob, ['end year', 'end date year', 'ano fin']))
+    ) {
+      return isExpectedEducationCue ? 'expectedGraduationYear' : 'graduationYear';
+    }
+    if (/\bgpa\b/.test(blob) || hasAny(blob, ['nota media', 'grade point'])) {
+      return 'gpa';
+    }
+    const isDegreeLabelCue = hasAny(blob, [
+      'highest degree', 'highest level of education', 'level of education',
+      'highest education', 'education level', 'degree level', 'degree type',
+      'academic degree', 'education degree', 'highest qualification',
+      'highest level of schooling', 'highest academic qualification',
+      'expected degree', 'expected highest degree', 'degree expected',
+      'degree in progress', 'degree you expect', 'degree you are pursuing',
+      'nivel de estudios', 'nivel educativo', 'estudios maximos', 'maximo nivel de estudios',
+      'titulacion', 'titulacion esperada', 'titulo esperado', 'titulo universitario', 'grado academico'
+    ]);
+    if (
+      isDegreeLabelCue ||
+      (/^(degree|titulo|grado|estudios)(\s*\*)?$/.test(normLabel) &&
+        !hasAny(blob, ['do you have', 'have you completed', 'tienes'])) ||
+      (isExpectedEducationCue &&
+        hasAny(blob, [/\bdegree\b/, /\btitulacion\b/, /\btitulo\b/, /\bestudios\b/]) &&
+        !hasAny(blob, [
+          'do you have', 'have you completed', 'tienes',
+          'field of study', 'area of study', 'major', 'university', 'school', 'college'
+        ]))
+    ) {
+      return isExpectedEducationCue ? 'expectedHighestDegree' : 'highestDegree';
+    }
+    if (
+      hasAny(blob, ['university', 'school', 'college', 'institution', 'alma mater', 'universidad', 'centro de estudios']) &&
+      !hasAny(blob, ['start date', 'end date', 'fecha de inicio', 'fecha de fin'])
+    ) {
+      return isExpectedEducationCue ? 'expectedUniversity' : 'university';
+    }
+    if (
+      hasAny(blob, [
+        'field of study', 'area of study', 'study field', 'major', 'academic major',
+        'discipline', 'degree subject', 'course of study',
+        'especialidad', 'area de estudio', 'rama de estudios', 'carrera universitaria'
+      ])
+    ) {
+      return isExpectedEducationCue ? 'expectedFieldOfStudy' : 'fieldOfStudy';
+    }
+
+    // 8. Location / Residence fields (all granularities)
+    if (hasAny(blob, ['nationality', 'citizenship', 'nacionalidad', 'ciudadania'])) {
+      return 'nationality';
+    }
+    if (
+      ac === 'postal-code' ||
+      autoId.includes('postalcode') ||
+      hasAny(blob, ['postal code', 'zip code', 'zipcode', /\bzip\b/, 'codigo postal', /\bcp\b/])
+    ) {
+      return 'postalCode';
+    }
+    if (
+      autoId.includes('streettype') ||
+      autoId.includes('tipovia') ||
+      hasAny(blob, [
+        'tipo de via', 'tipo de la via', 'tipo via', 'tipo-via', 'tipovia',
+        'tipo de via publica', 'clase de via', 'clase de la via', 'clase via',
+        'clase de via publica', 'tipologia de via', 'tipologia de la via',
+        'categoria de via', 'categoria de la via',
+        'sigla de via', 'sigla via', 'siglas de via', 'siglas via',
+        'tipo de calle', 'tipo de la calle', 'tipo calle', 'tipo-calle', 'tipocalle',
+        'clase de calle', 'prefijo de via', 'prefijo de calle',
+        'street type', 'street-type', 'streettype', 'type of street', 'street type prefix',
+        'road type', 'road-type', 'roadtype', 'type of road',
+        'way type', 'way-type', 'waytype', 'type of way',
+        'thoroughfare type', 'type of thoroughfare',
+        'via type', 'type of via',
+        'street prefix', 'street suffix', 'street designator', 'road designator',
+        'street abbreviation'
+      ])
+    ) {
+      return 'streetType';
+    }
+    if (
+      ac === 'address-line2' ||
+      autoId.includes('addressline2') ||
+      hasAny(blob, ['address line 2', 'apartment', 'suite', 'piso', 'puerta', 'escalera'])
+    ) {
+      return 'addressLine2';
+    }
+    if (
+      ac === 'street-address' ||
+      ac === 'address-line1' ||
+      autoId.includes('addressline1') ||
+      hasAny(blob, [
+        'street address', 'address line', 'calle',
+        'nombre de via', 'nombre de la via', 'nombre via', 'nombre-via', 'nombrevia',
+        'nombre de calle', 'nombre de la calle', 'nombre calle',
+        'denominacion de la via', 'denominacion via', 'via publica',
+        'street name', 'street-name', 'streetname',
+        'road name', 'road-name', 'roadname',
+        'avenue name', 'thoroughfare name',
+        'name of street', 'name of the street', 'name of road', 'name of the road'
+      ])
+    ) {
+      return 'address';
+    }
+    if (tag !== 'textarea') {
+      if (hasAny(blob, ['comunidad autonoma', 'autonomous community', 'autonomous region'])) {
+        return 'autonomousCommunity';
+      }
+      if (hasAny(blob, ['city state', 'city and state', 'ciudad y provincia', 'city province'])) {
+        return 'cityState';
+      }
+      if (
+        ac === 'country' ||
+        ac === 'country-name' ||
+        autoId.includes('country') ||
+        hasAny(blob, ['country of residence', /\bcountry\b/, 'pais de residencia', /\bpais\b/])
+      ) {
+        return 'country';
+      }
+      if (hasAny(blob, ['provincia', 'province', 'county'])) {
+        return 'province';
+      }
+      if (
+        (ac === 'address-level1' ||
+          autoId.includes('addresssection_countryregion') ||
+          hasAny(blob, [/\bstate\b/, /\bregion\b/, /\bterritory\b/])) &&
+        !hasAny(blob, ['statement', 'united states', 'state why', 'state your'])
+      ) {
+        return 'state';
+      }
+      if (
+        ac === 'address-level2' ||
+        autoId.includes('city') ||
+        hasAny(blob, [/\bcity\b/, /\bciudad\b/, /\blocalidad\b/, /\bpoblacion\b/, /\bmunicipio\b/, /\btown\b/])
+      ) {
+        return 'city';
+      }
+      if (
+        hasAny(blob, ['direccion', 'domicilio']) &&
+        !hasAny(blob, [
+          /\bnumero\b/, /\bportal\b/, /\bbloque\b/,
+          'house number', 'street number', 'building number', 'door number'
+        ])
+      ) {
+        return 'address';
+      }
+      if (
+        hasAny(blob, [
+          'current location', /\blocation\b/, /\bubicacion\b/, 'donde resides', 'where are you based',
+          'where are you located', 'lugar de residencia', /\bresidence\b/
+        ])
+      ) {
+        return 'location';
+      }
+    } else if (hasAny(blob, ['direccion', 'domicilio'])) {
+      return 'address';
+    }
+
+    // 9. Custom user rules
+    return 'customCheck';
+  }
+
+  const LANGUAGE_SUBFIELD_DISQUALIFIERS = [
+    'programming', 'programacion', 'coding', 'software', 'technical', 'tecnico',
+    'sample', 'muestra', 'test', 'exam', 'examen', 'score', 'puntuacion',
+    'certificate', 'certificado', 'certification', 'certificacion',
+    'ielts', 'toefl', 'toeic', 'cambridge', 'dele',
+    'years', 'anos', 'experience', 'experiencia',
+    'rating', 'valoracion', 'satisfaction', 'satisfaccion',
+    'gpa', 'grade', 'nota', 'salary', 'compensation',
+    'education', 'estudios', 'degree', 'titulacion',
+    'public speaking', 'creative writing', 'technical writing',
+    'reading list', 'meter reading',
+    'comments', 'comentarios', 'notes', 'notas', 'description', 'descripcion', 'details', 'detalles'
+  ];
+
+  function cleanLanguagePrompt(raw) {
+    const norm = normalizeText(raw);
+    if (!norm) return '';
+    return norm
+      .replace(/\b(select one|select an option|select|choose one|choose an option|choose|selecciona una opcion|selecciona|elige una opcion|elige|please select)\b/g, ' ')
+      .replace(/\b(required|obligatorio|optional|opcional)\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function getLanguageSubfieldRole(field) {
+    if (!field) return null;
+    const type = (field.type || '').toLowerCase();
+    const tag = (field.tagName || '').toLowerCase();
+    if (tag === 'textarea') return null;
+    if (
+      !field.isCustomSelect &&
+      ['password', 'hidden', 'file', 'reset', 'image', 'email', 'tel', 'url', 'date', 'month', 'week', 'time', 'number', 'submit', 'button', 'search'].includes(type)
+    ) {
+      return null;
+    }
+
+    const blob = buildSearchBlob(field);
+    if (hasAny(blob, LANGUAGE_SUBFIELD_DISQUALIFIERS)) {
+      return null;
+    }
+
+    if (type === 'checkbox') {
+      return hasAny(blob, [
+        'fluent in this language', 'i am fluent in this language',
+        'fluido en este idioma', 'domino este idioma', 'hablo este idioma con fluidez',
+        'nivel fluido en este idioma'
+      ])
+        ? 'fluent'
+        : null;
+    }
+
+    const candidates = [
+      cleanLanguagePrompt(field.label),
+      cleanLanguagePrompt(field.ariaLabel),
+      cleanLanguagePrompt(field.title),
+      cleanLanguagePrompt(field.placeholder),
+      cleanLanguagePrompt(field.dataAutomationId)
+    ].filter(Boolean);
+
+    for (const prompt of candidates) {
+      if (
+        hasAny(prompt, [
+          'fluent in this language', 'i am fluent in this language',
+          'fluido en este idioma', 'domino este idioma', 'hablo este idioma con fluidez'
+        ])
+      ) {
+        return 'fluent';
+      }
+      if (/^(listening\s+comprehension|oral\s+comprehension|comprehension(\s+(proficiency|level|fluency))?|listening(\s+(proficiency|level|fluency|skills?))?|comprension(\s+(auditiva|oral))?|nivel\s+de\s+comprension|escucha)$/.test(prompt)) {
+        return 'comprehension';
+      }
+      if (/^(overall(\s+(proficiency|level|fluency))?|general|nivel\s+general|global|nivel\s+global)$/.test(prompt)) {
+        return 'overall';
+      }
+      if (/^(reading(\s+(comprehension|proficiency|level|fluency|skills?))?|lectura|comprension\s+lectora|nivel\s+de\s+lectura)$/.test(prompt)) {
+        return 'reading';
+      }
+      if (/^(speaking(\s+(proficiency|level|fluency|skills?))?|spoken(\s+(proficiency|level|fluency))?|oral(\s+(proficiency|level|fluency))?|expresion\s+oral|habla|nivel\s+(oral|hablado))$/.test(prompt)) {
+        return 'speaking';
+      }
+      if (/^(writing(\s+(proficiency|level|fluency|skills?))?|written(\s+(proficiency|level|fluency))?|escritura|expresion\s+escrita|nivel\s+(escrito|de\s+escritura))$/.test(prompt)) {
+        return 'writing';
+      }
+      if (/^(language\s+(proficiency|level|fluency)|proficiency(\s+level)?|fluency(\s+level)?|cefr(\s+level)?|nivel\s+(de\s+idioma|del\s+idioma|mcer)|level|nivel)$/.test(prompt)) {
+        return 'generic';
+      }
+    }
+
+    return null;
+  }
+
+  function isLanguageSubfieldCandidate(field) {
+    return getLanguageSubfieldRole(field) !== null;
+  }
+
+  function detectExplicitLanguageName(text, allowAnyOtherValue) {
+    const norm = normalizeText(text);
+    if (!norm) return null;
+    if (
+      /^(select(\s+one|\s+an?\s+option)?|choose(\s+one|\s+an?\s+option)?|selecciona|elige|please\s+select|--+|\.\.\.)$/.test(norm)
+    ) {
+      return null;
+    }
+    if (
+      !allowAnyOtherValue &&
+      hasAny(norm, [
+        'teaching', 'translation', 'translate', 'essay', 'test', 'exam',
+        'certification', 'certificate', 'nationality', 'citizenship', 'passport', 'country', 'pais'
+      ])
+    ) {
+      return null;
+    }
+    if (/^(languages?|idiomas?)(\s+\d+)?$/.test(norm)) {
+      return null;
+    }
+    const isSpanish = /\b(spanish|espanol|castellano|castilian)\b/.test(norm) || norm === 'es';
+    const isEnglish = /\b(english|ingles)\b/.test(norm) || norm === 'en';
+    if (isSpanish && isEnglish) return null;
+    if (isSpanish) return 'spanish';
+    if (isEnglish) return 'english';
+    if (
+      allowAnyOtherValue ||
+      /\b(french|frances|german|aleman|italian|italiano|portuguese|portugues|catalan|valencian|basque|euskera|galician|gallego|chinese|mandarin|japanese|japones|korean|coreano|arabic|arabe|russian|ruso|dutch|holandes|polish|polaco|swedish|sueco|hindi|turkish|turco)\b/.test(norm)
+    ) {
+      return 'other';
+    }
+    return null;
+  }
+
+  function isProfileLanguageFluent(profile, langKey) {
+    if (!profile || !profile.career) return true;
+    const rawLevel = langKey === 'spanish'
+      ? (profile.career.spanishLevel || '')
+      : (profile.career.englishLevel || '');
+    const norm = normalizeText(rawLevel);
+    if (!norm) return false;
+    if (/\b(a1|a2|b1|b2|basic|basico|basica|elementary|beginner|principiante|lower intermediate|pre intermediate|upper intermediate|intermedio|none|ninguno)\b/.test(norm)) {
+      return false;
+    }
+    return true;
+  }
+
+  function getFieldSectionToken(field) {
+    if (!field) return '';
+    return field.sectionKey || normalizeText(field.sectionHeader || '');
+  }
+
+  function resolveFormClassifications(fields, profile) {
+    const raw = fields.map((f) => classifyFieldRaw(f));
+
+    const hasLastName = raw.includes('lastName');
+    const hasFirstSurname = raw.includes('firstSurname');
+    const hasSecondSurname = raw.includes('secondSurname');
+    const hasFirstName = raw.includes('firstName');
+    const hasPortfolio = raw.includes('portfolio') || raw.includes('portfolioOrGithub');
+    const alignExpectedEducation =
+      raw.includes('expectedHighestDegree') && !raw.includes('highestDegree');
+
+    const resolved = raw.map((kind) => {
+      if (alignExpectedEducation) {
+        if (kind === 'graduationYear') return 'expectedGraduationYear';
+        if (kind === 'university') return 'expectedUniversity';
+        if (kind === 'fieldOfStudy') return 'expectedFieldOfStudy';
+      }
+      if (kind === 'otherWebsite') {
+        return hasPortfolio ? 'customCheck' : 'portfolio';
+      }
+      if (kind === 'genericName') {
+        if (hasLastName || hasFirstSurname || hasSecondSurname) {
+          return 'firstName';
+        }
+        return 'fullName';
+      }
+      if (kind === 'lastName' && hasSecondSurname && !hasFirstSurname) {
+        return 'firstSurname';
+      }
+      if (kind === 'fullName' && hasLastName && !hasFirstName) {
+        return 'firstName';
+      }
+      return kind;
+    });
+
+    const isLanguageSubfieldAt = (idx) =>
+      raw[idx] === 'languageProficiency' ||
+      raw[idx] === 'languageFluentCheck' ||
+      getLanguageSubfieldRole(fields[idx]) !== null;
+
+    const isPairedLanguageSlot = (idx) => {
+      const kind = resolved[idx];
+      if (kind !== 'languages' && kind !== 'nativeLanguage') return false;
+      const f = fields[idx] || {};
+      const tag = (f.tagName || '').toLowerCase();
+      if (f.multiple || f.isCheckboxGroup || tag === 'textarea') return false;
+
+      const slotSection = getFieldSectionToken(f);
+      const slotGroup = normalizeText(f.groupLabel || '');
+      for (let j = idx + 1; j < resolved.length; j++) {
+        if (resolved[j] === 'languages' || resolved[j] === 'nativeLanguage') break;
+        const jField = fields[j] || {};
+        const jSection = getFieldSectionToken(jField);
+        if (slotSection && jSection && jSection !== slotSection) break;
+        const jGroup = normalizeText(jField.groupLabel || '');
+        if (slotGroup && jGroup && jGroup !== slotGroup) break;
+        if (isLanguageSubfieldAt(j)) return true;
+        break;
+      }
+      return false;
+    };
+
+    // Pre-register paired Language slots that already have a selected language (e.g. English/Spanish)
+    // so empty slots in the same form do not pick a duplicate language.
+    const usedSlotLanguages = new Set();
+    for (let i = 0; i < resolved.length; i++) {
+      if (!isPairedLanguageSlot(i)) continue;
+      if (resolved[i] === 'nativeLanguage') {
+        usedSlotLanguages.add('spanish');
+        continue;
+      }
+      const existingLang = detectExplicitLanguageName(fields[i] && fields[i].currentValue, true);
+      if (existingLang === 'spanish' || existingLang === 'english') {
+        usedSlotLanguages.add(existingLang);
+      }
+    }
+
+    // Pair Language rows with their immediately following subfields (I am fluent / Comprehension / Overall / Reading / Speaking / Writing)
+    // and strictly reset when leaving the language block so unrelated form fields are never touched.
+    let activeLanguage = null;
+    let activeSectionToken = '';
+    let activeGroupLabel = '';
+    let seenSubRoles = new Set();
+
+    const resetActiveBlock = () => {
+      activeLanguage = null;
+      activeSectionToken = '';
+      activeGroupLabel = '';
+      seenSubRoles = new Set();
+    };
+
+    for (let i = 0; i < resolved.length; i++) {
+      const kind = resolved[i];
+      const f = fields[i] || {};
+      const fSection = getFieldSectionToken(f);
+      const fGroup = normalizeText(f.groupLabel || '');
+
+      if (isPairedLanguageSlot(i)) {
+        let slotLang = null;
+        if (kind === 'nativeLanguage') {
+          slotLang = 'spanish';
+          usedSlotLanguages.add('spanish');
+        } else {
+          const existingLang = detectExplicitLanguageName(f.currentValue, true);
+          if (existingLang) {
+            slotLang = existingLang;
+            if (slotLang === 'spanish' || slotLang === 'english') {
+              usedSlotLanguages.add(slotLang);
+            }
+          } else if (!usedSlotLanguages.has('spanish')) {
+            slotLang = 'spanish';
+            usedSlotLanguages.add('spanish');
+          } else if (!usedSlotLanguages.has('english')) {
+            slotLang = 'english';
+            usedSlotLanguages.add('english');
+          } else {
+            slotLang = 'other';
+          }
+
+          if (slotLang === 'spanish') {
+            resolved[i] = 'languageSlotSpanish';
+          } else if (slotLang === 'english') {
+            resolved[i] = 'languageSlotEnglish';
+          } else {
+            resolved[i] = null;
+          }
+        }
+
+        activeLanguage = slotLang;
+        activeSectionToken = fSection;
+        activeGroupLabel = fGroup;
+        seenSubRoles = new Set();
+        continue;
+      }
+
+      if (activeLanguage !== null) {
+        if ((activeSectionToken && fSection && fSection !== activeSectionToken) ||
+            (activeGroupLabel && fGroup && fGroup !== activeGroupLabel)) {
+          resetActiveBlock();
+        }
+      }
+
+      const subRole = getLanguageSubfieldRole(f);
+      if (kind === 'languageFluentCheck' || subRole === 'fluent') {
+        if (activeLanguage !== null && !seenSubRoles.has('fluent')) {
+          seenSubRoles.add('fluent');
+          if ((activeLanguage === 'spanish' || activeLanguage === 'english') && isProfileLanguageFluent(profile, activeLanguage)) {
+            resolved[i] = 'languageFluentYes';
+          } else {
+            resolved[i] = null;
+          }
+        } else {
+          const explicitHeaderLang = detectExplicitLanguageName(f.sectionHeader || f.groupLabel, false);
+          if ((explicitHeaderLang === 'spanish' || explicitHeaderLang === 'english') && isProfileLanguageFluent(profile, explicitHeaderLang)) {
+            resolved[i] = 'languageFluentYes';
+          } else {
+            resolved[i] = null;
+            resetActiveBlock();
+          }
+        }
+        continue;
+      }
+
+      if (kind === 'languageProficiency' || subRole !== null) {
+        const roleKey = subRole || 'generic';
+        if (activeLanguage !== null) {
+          if (roleKey !== 'generic' && seenSubRoles.has(roleKey)) {
+            resetActiveBlock();
+            resolved[i] = 'customCheck';
+          } else {
+            seenSubRoles.add(roleKey);
+            if (activeLanguage === 'spanish') {
+              resolved[i] = 'spanishLevel';
+            } else if (activeLanguage === 'english') {
+              resolved[i] = 'englishLevel';
+            } else {
+              resolved[i] = 'customCheck';
+            }
+          }
+        } else {
+          const explicitHeaderLang = detectExplicitLanguageName(f.sectionHeader || f.groupLabel, false);
+          if (explicitHeaderLang === 'spanish') {
+            resolved[i] = 'spanishLevel';
+          } else if (explicitHeaderLang === 'english') {
+            resolved[i] = 'englishLevel';
+          } else {
+            resolved[i] = 'customCheck';
+          }
+        }
+        continue;
+      }
+
+      resetActiveBlock();
+    }
+
+    return resolved;
+  }
+
+  function matchCustomRule(profile, field) {
+    const rules = Array.isArray(profile.customRules) ? profile.customRules : [];
+    const blob = buildSearchBlob(field);
+    for (const rule of rules) {
+      if (!rule || !rule.pattern || !rule.answer) continue;
+      const parts = String(rule.pattern)
+        .split('|')
+        .map((p) => normalizeText(p))
+        .filter(Boolean);
+      for (const p of parts) {
+        if (blob.includes(p)) {
+          return String(rule.answer);
+        }
+      }
+    }
+    return null;
+  }
+
+  const DEGREE_RANK = {
+    high_school: 1,
+    bachelors: 2,
+    masters: 3,
+    phd: 4
+  };
+
+  function pickHigherDegree(completed, expected) {
+    const comp = normalizeText(completed).replace(/\s+/g, '_');
+    const exp = normalizeText(expected).replace(/\s+/g, '_');
+    if (!exp) return completed || '';
+    if (!comp) return expected;
+    const compRank = DEGREE_RANK[comp] || 0;
+    const expRank = DEGREE_RANK[exp] || 0;
+    return expRank >= compRank ? expected : completed;
+  }
+
+  function formatDegreeDisplay(value, lang) {
+    const map = {
+      high_school: lang === 'es' ? 'Bachillerato' : 'High School',
+      bachelors: lang === 'es' ? 'Grado universitario' : "Bachelor's Degree",
+      masters: lang === 'es' ? 'Máster universitario' : "Master's Degree",
+      phd: lang === 'es' ? 'Doctorado' : 'PhD / Doctorate'
+    };
+    return map[value] || String(value || '');
+  }
+
+  function getHighestDegreeCandidateTiers(value) {
+    const map = {
+      high_school: {
+        primary: [
+          'high school diploma', 'high school', 'ged', 'bachillerato',
+          'secondary school', 'secondary', 'high school or equivalent'
+        ],
+        fallback: ['secondary education', 'educacion secundaria']
+      },
+      bachelors: {
+        primary: [
+          'bachelor s degree', 'bachelors degree', 'bachelor of science', 'bachelor of engineering',
+          'bachelor of arts', 'bachelor degree', 'bachelor', 'bachelors', 'bachelor s',
+          'bs', 'bsc', 'b.s.', 'b.sc.', 'b.eng.', 'b.a.', 'bs/ba', 'ba/bs',
+          'grado universitario', 'grado', 'licenciatura', 'ingenieria'
+        ],
+        fallback: [
+          'undergraduate degree', 'undergraduate', '4-year degree', '4 year degree',
+          'college degree', 'university degree'
+        ]
+      },
+      masters: {
+        primary: [
+          'master s degree', 'masters degree', 'master of science', 'master of engineering',
+          'master of arts', 'master degree', 'master', 'masters', 'master s',
+          'ms', 'msc', 'm.s.', 'm.sc.', 'm.eng.',
+          'master universitario', 'maestria', 'magister'
+        ],
+        fallback: [
+          'postgraduate degree', 'postgraduate', 'graduate degree',
+          'posgrado', 'postgrado', 'mba'
+        ]
+      },
+      phd: {
+        primary: [
+          'doctor of philosophy', 'ph.d.', 'phd', 'doctorate', 'doctoral degree', 'doctorado'
+        ],
+        fallback: ['postdoctoral', 'post-doctoral']
+      }
+    };
+    const entry = map[value];
+    return entry || { primary: [value].filter(Boolean), fallback: [] };
+  }
+
+  function getEnglishLevelCandidateTiers(value) {
+    const normVal = normalizeText(value);
+    if (!normVal) return { primary: [], fallback: [] };
+    const isC1 = /\b(c1|advanced|avanzado|avanzada|fluent|fluido|fluida)\b/.test(normVal);
+    const isNativeOrC2 = /\b(c2|native|nativo|nativa|bilingual|bilingue|mastery)\b/.test(normVal);
+    if (isNativeOrC2 && !/\bc1\b/.test(normVal)) {
+      return {
+        primary: [
+          value, 'c2', 'c2 mastery', 'c2 proficient',
+          'native', 'nativo', 'nativa',
+          'native bilingual', 'native or bilingual', 'native or bilingual proficiency',
+          'nativo o bilingue', 'nativo bilingue',
+          'bilingual', 'bilingue', 'mastery', 'maestria',
+          'mother tongue', 'lengua materna', 'fluent', 'fluido'
+        ].filter(Boolean),
+        fallback: ['proficient', 'advanced', 'avanzado', 'yes', 'si']
+      };
+    }
+    if (isC1) {
+      return {
+        primary: [
+          value,
+          'c1', 'c1 advanced', 'c1 effective operational proficiency',
+          'advanced', 'avanzado', 'avanzada', 'fluent', 'fluido', 'fluida',
+          'full professional', 'full professional proficiency',
+          'profesional completo', 'competencia profesional completa',
+          'professional working', 'professional working proficiency',
+          'alto', 'nivel alto', 'nivel avanzado',
+          'effective operational proficiency', 'dominio operativo eficaz'
+        ].filter(Boolean),
+        fallback: [
+          'c1 proficient', 'proficient', 'professional', 'profesional',
+          'competent', 'competente', 'high', 'very good', 'muy bueno', 'excellent', 'excelente',
+          'yes', 'si'
+        ]
+      };
+    }
+    if (/\bproficient\b/.test(normVal)) {
+      return {
+        primary: [value, 'proficient', 'c2', 'c2 proficient', 'advanced', 'fluent'].filter(Boolean),
+        fallback: ['native', 'native or bilingual', 'yes', 'si']
+      };
+    }
+    if (/b2|upper/.test(normVal)) {
+      return {
+        primary: [
+          value, 'b2', 'b2 upper intermediate', 'upper intermediate', 'upper-intermediate',
+          'intermedio alto', 'nivel medio alto', 'medio alto',
+          'limited working', 'limited working proficiency',
+          'conversational', 'conversacional', 'independent user', 'usuario independiente'
+        ].filter(Boolean),
+        fallback: ['intermediate', 'intermedio', 'medium', 'medio', 'yes', 'si']
+      };
+    }
+    if (/b1|lower|intermed/.test(normVal)) {
+      const isLower = /b1|lower|pre/.test(normVal);
+      return {
+        primary: (isLower
+          ? [
+              value, 'b1', 'lower intermediate', 'lower-intermediate',
+              'pre intermediate', 'pre-intermediate', 'intermediate', 'intermedio',
+              'intermedio bajo', 'conversational', 'conversacional', 'medio'
+            ]
+          : [
+              value, 'b1', 'intermediate', 'intermedio',
+              'lower intermediate', 'lower-intermediate', 'medio', 'nivel medio',
+              'conversational', 'conversacional'
+            ]
+        ).filter(Boolean),
+        fallback: ['limited working', 'limited working proficiency', 'yes', 'si']
+      };
+    }
+    if (/\b(a1|a2|basic|basico|basica|elementary|beginner|principiante)\b/.test(normVal)) {
+      return {
+        primary: [
+          value, 'a2', 'a1', 'basic', 'basico', 'basica',
+          'elementary', 'elementary proficiency', 'beginner', 'principiante',
+          'bajo', 'nivel bajo', 'inicial'
+        ].filter(Boolean),
+        fallback: ['yes', 'si']
+      };
+    }
+    return { primary: [value].filter(Boolean), fallback: ['yes', 'si'] };
+  }
+
+  function getSpanishLevelCandidateTiers(value) {
+    const normVal = normalizeText(value);
+    if (!normVal) return { primary: [], fallback: [] };
+    if (/native|nativ|biling|c2|materna/.test(normVal)) {
+      return {
+        primary: [
+          value,
+          'native', 'nativo', 'nativa',
+          'native or bilingual', 'native or bilingual proficiency',
+          'native bilingual', 'native bilingual proficiency',
+          'nativo o bilingue', 'nativo bilingue', 'competencia bilingue o nativa',
+          'bilingual', 'bilingue',
+          'mother tongue', 'lengua materna', 'idioma nativo',
+          'native speaker', 'hablante nativo', 'first language', 'primary language',
+          'c2', 'c2 mastery', 'c2 proficient', 'mastery', 'maestria'
+        ].filter(Boolean),
+        fallback: [
+          'fluent', 'fluido', 'fluida',
+          'full professional', 'full professional proficiency',
+          'proficient', 'advanced', 'avanzado', 'avanzada',
+          'high', 'alto', 'muy alto', 'very good', 'muy bueno',
+          'excellent', 'excelente',
+          'yes', 'si'
+        ]
+      };
+    }
+    return getEnglishLevelCandidateTiers(value);
+  }
+
+  function getOptionSynonyms(kind, value, lang) {
+    if (kind === 'gender') {
+      const map = {
+        male: ['male', 'man', 'hombre', 'masculino', 'varon', 'm'],
+        female: ['female', 'woman', 'mujer', 'femenino', 'f'],
+        non_binary: ['non-binary', 'non binary', 'no binario', 'other', 'otro'],
+        prefer_not_to_say: [
+          'prefer not to say', 'decline to self identify', 'decline to answer',
+          'i do not wish to answer', 'prefer not to disclose', 'not specified',
+          'prefiero no responder', 'prefiero no decirlo', 'no especificar', 'no contesta'
+        ]
+      };
+      return map[value] || [value];
+    }
+
+    if (kind === 'pronouns') {
+      const map = {
+        he_him: [
+          'he/him', 'he him', 'he/him/his', 'he him his',
+          'he/him/himself', 'he him himself', 'he-him', 'he-him-his',
+          'he, him', 'he, him, his', 'el/him', 'el/el', 'el', 'masculino',
+          'him', 'he', 'his'
+        ],
+        she_her: [
+          'she/her', 'she her', 'she/her/hers', 'she her hers',
+          'she/her/herself', 'she her herself', 'she-her', 'she-her-hers',
+          'she, her', 'she, her, hers', 'ella/her', 'ella', 'femenino',
+          'her', 'she', 'hers'
+        ],
+        they_them: [
+          'they/them', 'they them', 'they/them/theirs', 'they them theirs',
+          'they/them/themselves', 'they them themselves', 'they-them',
+          'they, them', 'they, them, theirs', 'elle/them', 'elle', 'neutro',
+          'them', 'they', 'theirs'
+        ],
+        prefer_not_to_say: [
+          'prefer not to say', 'prefer not to disclose', 'prefer not to answer',
+          'decline to state', 'decline to answer', 'decline to self-identify',
+          'decline', 'do not wish to answer', 'i do not wish to answer',
+          'not listed', 'prefiero no responder', 'prefiero no decirlo', 'no especificar'
+        ]
+      };
+      return map[value] || [value];
+    }
+
+    if (kind === 'nonCompeteAgreement') {
+      if (value === 'yes') {
+        return ['yes', 'si', 'true', 'i do', 'yes, i do'];
+      }
+      if (value === 'no') {
+        return [
+          'no', 'false', 'i do not', 'i don t', 'no, i do not', 'no, i don t',
+          'none', 'not applicable', 'n/a', 'no tengo', 'ninguno', 'ninguna'
+        ];
+      }
+      return [];
+    }
+
+    if (
+      [
+        'authorizedToWork', 'requireSponsorship', 'willingToRelocate',
+        'workedBefore', 'over18', 'drivingLicense'
+      ].includes(kind)
+    ) {
+      if (value === 'yes') {
+        return [
+          'yes', 'si', 'true', 'i am', 'yes, i am', 'i do', 'yes, i do',
+          'i have', 'yes, i have', 'i was', 'yes, i was', 'i did', 'yes, i did',
+          'authorized', 'i am authorized', 'authorized to work', 'autorizado', 'si, estoy autorizado'
+        ];
+      }
+      if (value === 'no') {
+        return [
+          'no', 'false', 'not required', 'not needed', 'no sponsorship needed',
+          'no sponsorship required', 'no support needed', 'no support required',
+          'no assistance needed', 'no assistance required',
+          'no necesito', 'no necesito patrocinio', 'no necesito apoyo', 'no requiero', 'no requerire',
+          'i do not', 'i don t', 'i dont', 'no, i do not', 'no, i don t',
+          'i do not require', 'i do not need', 'i don t need',
+          'will not require', 'i will not', 'i will not need', 'i won t', 'i wont',
+          'no, i have not', 'no, i haven t', 'no, i havent', 'i have not', 'i haven t', 'i havent',
+          'no, i was not', 'no, i wasn t', 'no, i wasnt', 'i was not', 'i wasn t', 'i wasnt',
+          'no, i did not', 'no, i didn t', 'no, i didnt', 'i did not', 'i didn t', 'i didnt',
+          'no he trabajado', 'no he sido', 'no trabaje', 'never', 'nunca'
+        ];
+      }
+    }
+
+    if (kind === 'phoneDeviceType') {
+      return ['mobile', 'mobile phone', 'cell', 'cell phone', 'movil', 'telefono movil', 'celular', 'personal'];
+    }
+
+    if (kind === 'streetType') {
+      return lang === 'es'
+        ? ['Calle', 'CL', 'C/', 'Street', 'St.', 'St', 'STR']
+        : ['Street', 'St.', 'St', 'STR', 'Calle', 'CL', 'C/'];
+    }
+
+    if (kind === 'noticePeriod') {
+      const raw = String(value || '').trim();
+      const norm = normalizeText(raw);
+      const extra = [raw];
+      if (/immediate|asap|inmediat|0\s*(week|semana|day|dia|month|mes)/.test(norm)) {
+        extra.push('immediate', 'immediately', 'inmediata', 'inmediato', 'asap', 'now', '0 weeks');
+      } else if (/2\s*(week|semana)|14\s*(day|dia)|15\s*(day|dia)/.test(norm)) {
+        extra.push(
+          '2 weeks', 'two weeks', '14 days', '15 days', '2 semanas', '15 dias',
+          'within 2 weeks', '2-4 weeks', '1-2 weeks', 'less than 1 month'
+        );
+      } else if (/1\s*(month|mes)|30\s*(day|dia)|4\s*(week|semana)/.test(norm)) {
+        extra.push('1 month', 'one month', '30 days', '4 weeks', '1 mes', '30 dias');
+      } else if (/1\s*(week|semana)|7\s*(day|dia)/.test(norm)) {
+        extra.push('1 week', 'one week', '7 days', '1 semana', '7 dias');
+      }
+      return extra.filter(Boolean);
+    }
+
+    if (kind === 'yearsOfExperience') {
+      const raw = String(value || '').trim();
+      const n = parseInt(raw, 10);
+      if (!Number.isFinite(n)) return [raw].filter(Boolean);
+      const list = [
+        String(n),
+        n + ' years',
+        n + ' anos',
+        n + '+'
+      ];
+      if (n <= 1) {
+        list.push(
+          '0-1', '0-2', '1-2', '0-1 years', '0-2 years', '1-2 years',
+          '0 to 1', '0 to 2', '1 to 2', 'less than 1 year', 'less than 2 years',
+          'entry level', 'junior'
+        );
+      } else {
+        list.push(
+          (n - 1) + '-' + n,
+          (n - 1) + '-' + (n + 1),
+          n + '-' + (n + 1),
+          n + '-' + (n + 2),
+          n + '-' + (n + 3),
+          (n - 1) + ' to ' + n,
+          (n - 1) + ' to ' + (n + 1),
+          n + ' to ' + (n + 1),
+          n + ' to ' + (n + 2),
+          n + ' to ' + (n + 3),
+          (n - 1) + '-' + n + ' years',
+          (n - 1) + '-' + (n + 1) + ' years',
+          n + '-' + (n + 1) + ' years',
+          n + '-' + (n + 2) + ' years',
+          n + '-' + (n + 3) + ' years',
+          (n - 1) + ' to ' + (n + 1) + ' years',
+          n + ' to ' + (n + 2) + ' years',
+          n + ' to ' + (n + 3) + ' years'
+        );
+        if (n <= 3) {
+          list.push('less than 3 years', '1-3', '1-3 years', 'junior', 'entry level');
+        }
+      }
+      return list;
+    }
+
+    if (kind === 'veteranStatus') {
+      if (value === 'no') {
+        return ['i am not a protected veteran', 'not a veteran', 'no', 'not a protected veteran'];
+      }
+      if (value === 'yes') {
+        return ['i identify as one or more', 'protected veteran', 'yes', 'si'];
+      }
+      return ['decline', 'prefer not to say', 'i do not wish to answer'];
+    }
+
+    if (kind === 'disabilityStatus') {
+      if (value === 'no') {
+        return ['no, i do not have a disability', 'no, i don t have a disability', 'i do not have a disability', 'no'];
+      }
+      if (value === 'yes') {
+        return ['yes, i have a disability', 'yes', 'si'];
+      }
+      return ['i do not want to answer', 'decline', 'prefer not to say'];
+    }
+
+    if (kind === 'ethnicity') {
+      const map = {
+        hispanic_latino: ['hispanic or latino', 'hispanic', 'latino', 'hispano'],
+        white: ['white', 'caucasian', 'blanco'],
+        prefer_not_to_say: ['decline to self identify', 'decline to answer', 'prefer not to say', 'i do not wish to answer', 'prefiero no responder']
+      };
+      return map[value] || [value];
+    }
+
+    if (kind === 'workMode') {
+      const map = {
+        remote: ['remote', 'remoto', 'teletrabajo', '100% remote', 'full remote'],
+        hybrid: ['hybrid', 'hibrido', 'semi-presencial', 'semipresencial'],
+        onsite: ['on-site', 'onsite', 'in-person', 'presencial', 'office']
+      };
+      return map[value] || [value];
+    }
+
+    if (kind === 'highestDegree' || kind === 'expectedHighestDegree') {
+      return getHighestDegreeCandidateTiers(value).primary;
+    }
+
+    if (kind === 'referralSource') {
+      const raw = String(value || '').trim();
+      const norm = normalizeText(raw);
+      const list = [raw];
+      if (norm.includes('linkedin')) {
+        list.push('LinkedIn', 'LinkedIn.com', 'Job Board', 'Online Job Board', 'Social Media', 'Portal de empleo', 'Bolsa de empleo');
+      } else if (norm.includes('referral') || norm.includes('referido')) {
+        list.push('Employee Referral', 'Referral', 'Referido', 'Recomendacion');
+      } else if (norm.includes('website') || norm.includes('careers') || norm.includes('company')) {
+        list.push('Company Website', 'Careers Page', 'Web de la empresa');
+      }
+      return Array.from(new Set(list.filter(Boolean)));
+    }
+
+    if (kind === 'university' || kind === 'expectedUniversity') {
+      const raw = String(value || '').trim();
+      if (!raw) return [];
+      const list = [raw];
+      const norm = normalizeText(raw);
+      const parenMatch = raw.match(/^([^(]+?)\s*\(([^)]+)\)\s*$/);
+      if (parenMatch) {
+        const left = parenMatch[1].trim();
+        const right = parenMatch[2].trim();
+        list.push(right, `${right} (${left})`, left);
+      }
+      if (norm.includes('uoc') || norm.includes('universitat oberta de catalunya')) {
+        list.push('Universitat Oberta de Catalunya', 'Open University of Catalonia', 'UOC');
+      }
+      if (/^university of\s+/i.test(raw)) {
+        const rest = raw.replace(/^university of\s+/i, '').trim();
+        list.push('Universidad de ' + rest, rest);
+      } else if (/^universidad de\s+/i.test(raw)) {
+        const rest = raw.replace(/^universidad de\s+/i, '').trim();
+        list.push('University of ' + rest, rest);
+      }
+      return Array.from(new Set(list.filter(Boolean)));
+    }
+
+    if (kind === 'fieldOfStudy' || kind === 'expectedFieldOfStudy') {
+      const raw = String(value || '').trim();
+      if (!raw) return [];
+      const list = [raw];
+      const norm = normalizeText(raw);
+      const parts = raw
+        .split(/\s+(?:and|&|y)\s+|[,/]+/i)
+        .map((p) => p.trim())
+        .filter((p) => p.length >= 4);
+      for (const p of parts) list.push(p);
+      if (norm.includes('data science')) {
+        list.push('Data Science', 'Data Analytics', 'Computer Science', 'Information Technology', 'Engineering');
+      } else if (norm.includes('cybersecurity') || norm.includes('ciberseguridad')) {
+        list.push('Cybersecurity', 'Information Security', 'Computer Security', 'Computer Science', 'Information Technology');
+      } else if (norm.includes('computer science') || norm.includes('informatica')) {
+        list.push('Computer Science', 'Software Engineering', 'Information Technology', 'Engineering');
+      }
+      return Array.from(new Set(list.filter(Boolean)));
+    }
+
+    if (kind === 'englishLevel') {
+      return getEnglishLevelCandidateTiers(value).primary;
+    }
+
+    if (kind === 'spanishLevel') {
+      const tiers = getSpanishLevelCandidateTiers(value);
+      return Array.from(new Set(tiers.primary.concat(['yes', 'si'])));
+    }
+
+    if (kind === 'nativeLanguage' || kind === 'languageSlotSpanish') {
+      return lang === 'es'
+        ? ['Español', 'Castellano', 'Spanish', 'es']
+        : ['Spanish', 'Español', 'Castellano', 'es'];
+    }
+
+    if (kind === 'languageSlotEnglish') {
+      return lang === 'es'
+        ? ['Inglés', 'English', 'en']
+        : ['English', 'Inglés', 'en'];
+    }
+
+    if (kind === 'country') {
+      const iso3 = normalizeText(value.countryIso) === 'es' ? 'ESP' : '';
+      return lang === 'es'
+        ? [value.countryEs, value.countryEn, value.countryIso, iso3].filter(Boolean)
+        : [value.countryEn, value.countryEs, value.countryIso, iso3].filter(Boolean);
+    }
+
+    if (kind === 'nationality') {
+      return lang === 'es'
+        ? [value.nationalityEs, value.nationalityEn, value.countryEs, value.countryEn].filter(Boolean)
+        : [value.nationalityEn, value.nationalityEs, value.countryEn, value.countryEs].filter(Boolean);
+    }
+
+    if (kind === 'autonomousCommunity' || kind === 'state' || kind === 'province') {
+      const list = [
+        value.autonomousCommunity,
+        value.state,
+        value.province
+      ].filter(Boolean);
+      if (list.some((v) => normalizeText(v).includes('asturias'))) {
+        list.push('Principado de Asturias', 'Principality of Asturias', 'Asturias');
+      }
+      return Array.from(new Set(list));
+    }
+
+    if (kind === 'phoneCountryCode') {
+      const code = String(value.phoneCountryCode || '').trim();
+      if (!code) return [];
+      const digits = cleanDigits(code);
+      const nameEn = value.phoneCountryNameEn || '';
+      const nameEs = value.phoneCountryNameEs || '';
+      const iso = digits === '34' ? 'ES' : '';
+      return Array.from(new Set([
+        nameEn ? nameEn + ' (' + code + ')' : '',
+        nameEs ? nameEs + ' (' + code + ')' : '',
+        nameEn ? code + ' ' + nameEn : '',
+        nameEs ? code + ' ' + nameEs : '',
+        code,
+        nameEn,
+        nameEs,
+        iso ? iso + ' (' + code + ')' : '',
+        iso ? iso + ' ' + code : '',
+        digits ? '+' + digits : '',
+        digits
+      ].filter(Boolean)));
+    }
+
+    return [String(value || '')].filter(Boolean);
+  }
+
+  function isPlaceholderOption(optText, optVal, optDisabled) {
+    if (optDisabled) return true;
+    if (!optText && !optVal) return true;
+    const isEmptyOrDummyVal =
+      !optVal || /^(?:-1|0|null|undefined|placeholder|default|select|choose)$/i.test(optVal);
+    if (
+      isEmptyOrDummyVal &&
+      (!optText || /^(select|choose|selecciona|elige|please|pick|--+|—|\.\.\.)/i.test(optText))
+    ) {
+      return true;
+    }
+    if (
+      /^(select\s+(an?\s+option|one|yes\s+or\s+no|your\b|pronouns|gender|country|\.\.\.)|choose\s+(an?\s+option|one|your\b|\.\.\.)|selecciona\s+una|elige\s+una|please\s+select|--+\s*select|--+\s*choose)/i.test(
+        optText
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function escapeRegex(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function compactApostrophe(str) {
+    return String(str || '').replace(/['’]s\b/g, 's').replace(/['’]/g, '');
+  }
+
+  function pickBestOptionSingle(optionsList, candidates) {
+    if (!Array.isArray(optionsList) || optionsList.length === 0) return null;
+    if (!Array.isArray(candidates) || candidates.length === 0) return null;
+    const normCandidates = [];
+    for (const raw of candidates) {
+      const n1 = normalizeText(raw);
+      if (n1 && !normCandidates.includes(n1)) normCandidates.push(n1);
+      const n2 = normalizeText(compactApostrophe(raw));
+      if (n2 && !normCandidates.includes(n2)) normCandidates.push(n2);
+    }
+    if (normCandidates.length === 0) return null;
+
+    const prepared = optionsList
+      .map((opt) => {
+        const optText = normalizeText(opt.text);
+        const optVal = normalizeText(opt.value);
+        const optCompact = normalizeText(compactApostrophe(opt.text));
+        return {
+          opt,
+          optText,
+          optVal,
+          optCompact,
+          optTextSpaces: optText.replace(/-/g, ' ').replace(/\s+/g, ' ').trim()
+        };
+      })
+      .filter((entry) => !isPlaceholderOption(entry.optText, entry.optVal, Boolean(entry.opt.disabled)));
+
+    // Tier 1: Exact match
+    for (const cand of normCandidates) {
+      const isPureNumber = /^\d+$/.test(cand);
+      for (const entry of prepared) {
+        if (
+          entry.optText === cand ||
+          entry.optVal === cand ||
+          entry.optCompact === cand ||
+          (!isPureNumber && entry.optTextSpaces === cand)
+        ) {
+          return entry.opt;
+        }
+      }
+    }
+
+    // Tier 2: Word-boundary match (prefer non-negated prefix match on ties)
+    for (const cand of normCandidates) {
+      const isPureNumber = /^\d+$/.test(cand);
+      const candNegated = /^(not|no|never|sin)\b/.test(cand);
+      const rx = new RegExp('(^|\\s)' + escapeRegex(cand) + '($|\\s)');
+      const negPrefixRx = new RegExp('\\b(not|no|never|sin)\\s+(?:yet\\s+)?' + escapeRegex(cand) + '($|\\s)');
+      const matches = [];
+      for (const entry of prepared) {
+        if (
+          rx.test(entry.optText) ||
+          rx.test(entry.optVal) ||
+          rx.test(entry.optCompact) ||
+          (!isPureNumber && rx.test(entry.optTextSpaces))
+        ) {
+          matches.push(entry);
+        }
+      }
+      if (matches.length === 1) {
+        return matches[0].opt;
+      }
+      if (matches.length > 1) {
+        matches.sort((a, b) => {
+          const aNeg = !candNegated && negPrefixRx.test(a.optTextSpaces) ? 1 : 0;
+          const bNeg = !candNegated && negPrefixRx.test(b.optTextSpaces) ? 1 : 0;
+          if (aNeg !== bNeg) return aNeg - bNeg;
+          const aStart = (a.optTextSpaces.startsWith(cand) || a.optText.startsWith(cand) || a.optVal.startsWith(cand)) ? 0 : 1;
+          const bStart = (b.optTextSpaces.startsWith(cand) || b.optText.startsWith(cand) || b.optVal.startsWith(cand)) ? 0 : 1;
+          if (aStart !== bStart) return aStart - bStart;
+          return a.optText.length - b.optText.length;
+        });
+        return matches[0].opt;
+      }
+    }
+
+    // Tier 3: Substring match (only for multi-word or >= 6 char candidates to avoid false positives like male/female or her/other)
+    for (const cand of normCandidates) {
+      if (!cand.includes(' ') && cand.length < 6) continue;
+      for (const entry of prepared) {
+        if (entry.optText.includes(cand) || entry.optVal.includes(cand) || entry.optCompact.includes(cand)) {
+          return entry.opt;
+        }
+      }
+    }
+
+    // Tier 4: All significant tokens match (for multi-word candidates like "Asturias, Spain" matching "Oviedo, Asturias, Spain")
+    for (const cand of normCandidates) {
+      const tokens = cand.split(/\s+/).filter((t) => t.length >= 3);
+      if (tokens.length < 2) continue;
+      let bestEntry = null;
+      for (const entry of prepared) {
+        const hay = entry.optTextSpaces;
+        const allHit = tokens.every((tok) => {
+          const rx = new RegExp('(^|\\s)' + escapeRegex(tok) + '($|\\s)');
+          return rx.test(hay);
+        });
+        if (allHit) {
+          if (!bestEntry || entry.optText.length < bestEntry.optText.length) {
+            bestEntry = entry;
+          }
+        }
+      }
+      if (bestEntry) return bestEntry.opt;
+    }
+
+    return null;
+  }
+
+  function pickBestOption(optionsList, candidates, fallbackCandidates) {
+    const primaryHit = pickBestOptionSingle(optionsList, candidates);
+    if (primaryHit) return primaryHit;
+    if (Array.isArray(fallbackCandidates) && fallbackCandidates.length > 0) {
+      return pickBestOptionSingle(optionsList, fallbackCandidates);
+    }
+    return null;
+  }
+
+  function pickOptionForResolved(optionsList, resolved) {
+    if (!resolved) return null;
+    const primary = resolved.optionCandidates && resolved.optionCandidates.length
+      ? resolved.optionCandidates
+      : [resolved.value].filter(Boolean);
+    return pickBestOption(optionsList, primary, resolved.fallbackOptionCandidates);
+  }
+
+  function pickMatchingOptions(optionsList, candidates) {
+    if (!Array.isArray(optionsList) || optionsList.length === 0) return [];
+    const normCandidates = candidates.map(normalizeText).filter(Boolean);
+    if (normCandidates.length === 0) return [];
+
+    const compoundCands = normCandidates.filter((c) => c.includes(' ') || c.includes('-'));
+    if (compoundCands.length > 0) {
+      const compoundMatch = pickBestOption(optionsList, compoundCands);
+      if (compoundMatch) return [compoundMatch];
+    }
+
+    const prepared = optionsList
+      .map((opt) => ({
+        opt,
+        optText: normalizeText(opt.text),
+        optVal: normalizeText(opt.value)
+      }))
+      .filter((entry) => !isPlaceholderOption(entry.optText, entry.optVal, Boolean(entry.opt.disabled)));
+
+    const matched = [];
+    for (const entry of prepared) {
+      for (const cand of normCandidates) {
+        const rx = new RegExp('(^|\\s)' + escapeRegex(cand) + '($|\\s)');
+        if (entry.optText === cand || entry.optVal === cand || rx.test(entry.optText)) {
+          matched.push(entry.opt);
+          break;
+        }
+      }
+    }
+    return matched;
+  }
+
+  function pickOptionsFromGroups(optionsList, optionGroups) {
+    if (!Array.isArray(optionsList) || optionsList.length === 0) return [];
+    if (!Array.isArray(optionGroups) || optionGroups.length === 0) return [];
+
+    const matched = [];
+    const seen = new Set();
+
+    for (const group of optionGroups) {
+      if (!group) continue;
+      const qualified = Array.isArray(group.qualified) ? group.qualified.filter(Boolean) : [];
+      const base = Array.isArray(group.base) ? group.base.filter(Boolean) : [];
+
+      let picked = qualified.length > 0 ? pickBestOption(optionsList, qualified) : null;
+      if (!picked && base.length > 0) {
+        const normBase = base.map(normalizeText).filter(Boolean);
+        let baseMatchCount = 0;
+        for (const opt of optionsList) {
+          const optText = normalizeText(opt.text);
+          const optVal = normalizeText(opt.value);
+          if (isPlaceholderOption(optText, optVal, Boolean(opt.disabled))) continue;
+          const hitsBase = normBase.some((b) => {
+            const rx = new RegExp('(^|\\s)' + escapeRegex(b) + '($|\\s)');
+            return optText === b || optVal === b || rx.test(optText) || rx.test(optVal);
+          });
+          if (hitsBase) baseMatchCount++;
+        }
+        if (baseMatchCount <= 1) {
+          picked = pickBestOption(optionsList, base);
+        }
+      }
+
+      if (picked && !seen.has(picked)) {
+        seen.add(picked);
+        matched.push(picked);
+      }
+    }
+
+    return matched;
+  }
+
+  function formatPronounsValue(value, lang, blob) {
+    const useEs = lang === 'es' && !hasAny(blob, ['he him', 'he/him', 'she her', 'they them']);
+    switch (value) {
+      case 'he_him':
+        return useEs ? 'Él' : 'He/Him';
+      case 'she_her':
+        return useEs ? 'Ella' : 'She/Her';
+      case 'they_them':
+        return useEs ? 'Elle' : 'They/Them';
+      case 'prefer_not_to_say':
+        return useEs ? 'Prefiero no responder' : 'Prefer not to say';
+      default:
+        return String(value || '');
+    }
+  }
+
+  function formatYesNoValue(value, lang) {
+    if (value === 'yes') return lang === 'es' ? 'Sí' : 'Yes';
+    if (value === 'no') return 'No';
+    return String(value || '');
+  }
+
+  function computeNoticeDate(noticeStr) {
+    const norm = normalizeText(noticeStr);
+    if (!norm) return '';
+    let days = 0;
+    const match = norm.match(/(\d+)\s*(day|dia|dias|week|semana|semanas|month|mes|meses)/);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      const unit = match[2];
+      if (unit.startsWith('day') || unit.startsWith('dia')) days = n;
+      else if (unit.startsWith('week') || unit.startsWith('semana')) days = n * 7;
+      else if (unit.startsWith('month') || unit.startsWith('mes')) days = n * 30;
+    } else if (!/immediate|asap|inmediat|now/.test(norm)) {
+      return '';
+    }
+    const target = new Date(Date.now() + days * 86400000);
+    return target.toISOString().slice(0, 10);
+  }
+
+  function resolveFieldValue(kind, profile, field, options) {
+    const p = profile.personal || {};
+    const l = profile.location || {};
+    const c = profile.career || {};
+    const s = profile.screening || {};
+    const blob = buildSearchBlob(field);
+    const lang = detectLanguage(blob);
+
+    const bothSurnames = [p.firstSurname, p.secondSurname].filter(Boolean).join(' ').trim();
+    const fullName = [p.firstName, p.middleName, p.firstSurname, p.secondSurname].filter(Boolean).join(' ').trim();
+    const effectiveCity = l.city || l.state || l.province || '';
+    const effectiveCountry = lang === 'es' ? (l.countryEs || l.countryEn || '') : (l.countryEn || l.countryEs || '');
+
+    switch (kind) {
+      case 'fullName':
+        return { kind, value: fullName };
+      case 'firstName':
+        return { kind, value: p.firstName || '' };
+      case 'preferredName':
+        return { kind, value: p.preferredName || p.firstName || '' };
+      case 'middleName':
+        return { kind, value: p.middleName || '' };
+      case 'firstSurname':
+        return { kind, value: p.firstSurname || '' };
+      case 'secondSurname':
+        return { kind, value: p.secondSurname || '' };
+      case 'lastName':
+        return {
+          kind,
+          value: p.useBothSurnamesInSingleField ? bothSurnames : (p.firstSurname || '')
+        };
+      case 'email':
+        return { kind, value: p.email || '' };
+      case 'phoneCountryCode': {
+        const code = String(p.phoneCountryCode || '').trim();
+        if (!code) return { kind, value: '', optionCandidates: [], searchTerms: [] };
+        return {
+          kind,
+          value: code,
+          optionCandidates: getOptionSynonyms('phoneCountryCode', p, lang),
+          searchTerms: Array.from(new Set([code, p.phoneCountryNameEn, p.phoneCountryNameEs].filter(Boolean)))
+        };
+      }
+      case 'phoneDeviceType':
+        return {
+          kind,
+          value: lang === 'es' ? 'Móvil' : 'Mobile',
+          optionCandidates: getOptionSynonyms('phoneDeviceType', 'mobile', lang)
+        };
+      case 'phone':
+        return { kind, value: formatPhone(profile, field, options) };
+      case 'linkedin':
+        return { kind, value: p.linkedin || '' };
+      case 'github':
+        return { kind, value: p.github || '' };
+      case 'portfolio':
+        return { kind, value: p.portfolio || '' };
+      case 'portfolioOrGithub':
+        return { kind, value: p.portfolio || p.github || '' };
+      case 'pronouns':
+        return {
+          kind,
+          value: formatPronounsValue(p.pronouns, lang, blob),
+          optionCandidates: getOptionSynonyms('pronouns', p.pronouns, lang)
+        };
+
+      // Location granularities
+      case 'country':
+        return {
+          kind,
+          value: effectiveCountry,
+          optionCandidates: getOptionSynonyms('country', l, lang)
+        };
+      case 'nationality':
+        return {
+          kind,
+          value: lang === 'es' ? (l.nationalityEs || l.countryEs || '') : (l.nationalityEn || l.countryEn || ''),
+          optionCandidates: getOptionSynonyms('nationality', l, lang)
+        };
+      case 'autonomousCommunity':
+        return {
+          kind,
+          value: l.autonomousCommunity || l.state || '',
+          optionCandidates: getOptionSynonyms('autonomousCommunity', l, lang)
+        };
+      case 'province':
+        return {
+          kind,
+          value: l.province || l.state || '',
+          optionCandidates: getOptionSynonyms('province', l, lang)
+        };
+      case 'state':
+        return {
+          kind,
+          value: l.state || l.autonomousCommunity || '',
+          optionCandidates: getOptionSynonyms('state', l, lang)
+        };
+      case 'city': {
+        const cityWithCountry = [effectiveCity, effectiveCountry].filter(Boolean).join(', ');
+        const isDropdownLike = Boolean(field && (field.isCustomSelect || (field.tagName || '').toLowerCase() === 'select'));
+        return {
+          kind,
+          value: effectiveCity,
+          optionCandidates: isDropdownLike
+            ? Array.from(new Set([cityWithCountry, l.city, l.state, l.province].filter(Boolean)))
+            : Array.from(new Set([l.city, l.state, l.province, cityWithCountry].filter(Boolean)))
+        };
+      }
+      case 'cityState': {
+        const parts = [];
+        if (l.city) parts.push(l.city);
+        if (l.state && normalizeText(l.state) !== normalizeText(l.city)) parts.push(l.state);
+        const val = parts.join(', ');
+        return { kind, value: val, optionCandidates: [val, l.city, l.state].filter(Boolean) };
+      }
+      case 'postalCode':
+        return { kind, value: l.postalCode || '' };
+      case 'streetType': {
+        const questionText = [field.label, field.ariaLabel, field.placeholder, field.title, field.groupLabel]
+          .filter(Boolean)
+          .join(' ');
+        const streetLang = questionText ? detectLanguage(questionText) : lang;
+        return {
+          kind,
+          value: streetLang === 'es' ? 'Calle' : 'Street',
+          optionCandidates: getOptionSynonyms('streetType', '', streetLang)
+        };
+      }
+      case 'address':
+        return { kind, value: l.address || '' };
+      case 'addressLine2':
+        return { kind, value: l.addressLine2 || '' };
+      case 'location': {
+        const parts = [];
+        if (l.city) parts.push(l.city);
+        if (l.state && normalizeText(l.state) !== normalizeText(l.city)) parts.push(l.state);
+        if (effectiveCountry) parts.push(effectiveCountry);
+        const composite = parts.join(', ');
+        return {
+          kind,
+          value: composite,
+          optionCandidates: [
+            composite,
+            [l.city, effectiveCountry].filter(Boolean).join(', '),
+            [l.state, effectiveCountry].filter(Boolean).join(', '),
+            l.city,
+            l.state,
+            effectiveCountry
+          ].filter(Boolean)
+        };
+      }
+
+      // Career & Education
+      case 'currentCompany':
+        return { kind, value: c.currentCompany || '' };
+      case 'currentTitle':
+        return { kind, value: c.currentTitle || '' };
+      case 'yearsOfExperience':
+        return {
+          kind,
+          value: c.yearsOfExperience || '',
+          optionCandidates: getOptionSynonyms('yearsOfExperience', c.yearsOfExperience, lang)
+        };
+      case 'highestDegree':
+      case 'expectedHighestDegree': {
+        const deg = kind === 'expectedHighestDegree'
+          ? pickHigherDegree(c.highestDegree, c.expectedDegree)
+          : (c.highestDegree || '');
+        const tiers = getHighestDegreeCandidateTiers(deg);
+        return {
+          kind,
+          value: formatDegreeDisplay(deg, lang),
+          optionCandidates: tiers.primary,
+          fallbackOptionCandidates: tiers.fallback
+        };
+      }
+      case 'university':
+      case 'expectedUniversity': {
+        const uni = kind === 'expectedUniversity'
+          ? (c.expectedUniversity || c.university || '')
+          : (c.university || '');
+        return {
+          kind,
+          value: uni,
+          optionCandidates: getOptionSynonyms('university', uni, lang)
+        };
+      }
+      case 'fieldOfStudy':
+      case 'expectedFieldOfStudy': {
+        const fos = kind === 'expectedFieldOfStudy'
+          ? (c.expectedFieldOfStudy || c.fieldOfStudy || '')
+          : (c.fieldOfStudy || '');
+        return {
+          kind,
+          value: fos,
+          optionCandidates: getOptionSynonyms('fieldOfStudy', fos, lang)
+        };
+      }
+      case 'graduationYear':
+      case 'expectedGraduationYear': {
+        const year = kind === 'expectedGraduationYear'
+          ? (c.expectedGraduationYear || c.graduationYear || '')
+          : (c.graduationYear || '');
+        if (!year) return { kind, value: '', optionCandidates: [] };
+        const fieldType = (field.type || '').toLowerCase();
+        let formatted = year;
+        if (fieldType === 'month' && /^\d{4}$/.test(year)) {
+          formatted = `${year}-06`;
+        } else if (fieldType === 'date' && /^\d{4}$/.test(year)) {
+          formatted = `${year}-06-01`;
+        }
+        return {
+          kind,
+          value: formatted,
+          optionCandidates: [year],
+          fallbackOptionCandidates: [`${year}+`, `${year} or later`, `${year} or after`]
+        };
+      }
+      case 'gpa':
+        return { kind, value: c.gpa || '' };
+      case 'englishLevel': {
+        const tiers = getEnglishLevelCandidateTiers(c.englishLevel);
+        const isFluentOrAffirmative = /\b(do you speak|can you speak|are you able to speak|are you fluent|are you proficient|hablas|dominas)\b/.test(blob);
+        const isA1A2 = /\b(a1|a2|basic|basico|basica|elementary|beginner|principiante)\b/.test(normalizeText(c.englishLevel || ''));
+        const isAskingFluent = /\b(fluent|fluido|fluida|advanced|avanzado|proficient)\b/.test(blob);
+        const fallback = tiers.fallback.filter((cand) => {
+          if (cand === 'yes' || cand === 'si') {
+            if (isA1A2 && isAskingFluent) return false;
+            return isFluentOrAffirmative || !hasLanguageProficiencyOptions(field);
+          }
+          return true;
+        });
+        return {
+          kind,
+          value: c.englishLevel || '',
+          optionCandidates: tiers.primary,
+          fallbackOptionCandidates: fallback
+        };
+      }
+      case 'nativeEnglishCheck': {
+        if (!c.englishLevel) return { kind, value: '', optionCandidates: [] };
+        const normEng = normalizeText(c.englishLevel);
+        const isNativeEng = /\b(c2|native|nativo|nativa|bilingual|bilingue)\b/.test(normEng);
+        return {
+          kind,
+          value: formatYesNoValue(isNativeEng ? 'yes' : 'no', lang),
+          optionCandidates: isNativeEng ? ['yes', 'si', 'true'] : ['no', 'false']
+        };
+      }
+      case 'spanishLevel': {
+        const rawSpan = c.spanishLevel || '';
+        if (!rawSpan) return { kind, value: '', optionCandidates: [], fallbackOptionCandidates: [] };
+        const displaySpan = lang === 'es' && /^native$/i.test(rawSpan.trim()) ? 'Nativo' : rawSpan;
+        const tiers = getSpanishLevelCandidateTiers(rawSpan);
+        return {
+          kind,
+          value: displaySpan,
+          optionCandidates: tiers.primary,
+          fallbackOptionCandidates: tiers.fallback
+        };
+      }
+      case 'nativeLanguage':
+      case 'languageSlotSpanish':
+        if (!c.spanishLevel) return { kind, value: '', optionCandidates: [], fallbackOptionCandidates: [] };
+        return {
+          kind,
+          value: lang === 'es' ? 'Español' : 'Spanish',
+          optionCandidates: getOptionSynonyms(kind, '', lang),
+          fallbackOptionCandidates: lang === 'es'
+            ? ['Español (España)', 'Spanish (Spain)']
+            : ['Spanish (Spain)', 'Español (España)']
+        };
+      case 'languageSlotEnglish':
+        if (!c.englishLevel) return { kind, value: '', optionCandidates: [], fallbackOptionCandidates: [] };
+        return {
+          kind,
+          value: lang === 'es' ? 'Inglés' : 'English',
+          optionCandidates: getOptionSynonyms(kind, '', lang),
+          fallbackOptionCandidates: lang === 'es'
+            ? ['Inglés (Reino Unido)', 'Inglés (Estados Unidos)', 'English (United Kingdom)', 'English (United States)']
+            : ['English (United Kingdom)', 'English (United States)', 'Inglés (Reino Unido)', 'Inglés (Estados Unidos)']
+        };
+      case 'languageFluentYes':
+        return {
+          kind,
+          checked: true,
+          value: lang === 'es' ? 'Sí' : 'Yes',
+          optionCandidates: ['yes', 'si', 'true']
+        };
+      case 'languages': {
+        const spanRaw = c.spanishLevel || '';
+        const engDisplay = c.englishLevel || '';
+        if (!spanRaw && !engDisplay) {
+          return { kind, value: '', optionCandidates: [], optionGroups: [] };
+        }
+        const spanDisplay = lang === 'es' && /^native$/i.test(spanRaw.trim()) ? 'Nativo' : spanRaw;
+        const summaryParts = [];
+        if (spanDisplay) summaryParts.push(lang === 'es' ? `Español (${spanDisplay})` : `Spanish (${spanDisplay})`);
+        if (engDisplay) summaryParts.push(lang === 'es' ? `Inglés (${engDisplay})` : `English (${engDisplay})`);
+        const textSummary = summaryParts.join(', ');
+
+        const spanSyns = spanRaw ? getOptionSynonyms('spanishLevel', spanRaw, lang).slice(0, 12) : [];
+        const engSyns = engDisplay ? getOptionSynonyms('englishLevel', engDisplay, lang).slice(0, 10) : [];
+
+        const buildQualified = (names, levels) => {
+          const out = [];
+          for (const n of names) {
+            for (const lv of levels) {
+              out.push(n + ' ' + lv);
+              out.push(lv + ' ' + n);
+            }
+          }
+          return out;
+        };
+
+        const optionGroups = [];
+        if (spanRaw) {
+          optionGroups.push({
+            qualified: buildQualified(['spanish', 'espanol', 'castellano'], spanSyns),
+            base: ['spanish', 'espanol', 'castellano', 'es']
+          });
+        }
+        if (engDisplay) {
+          optionGroups.push({
+            qualified: buildQualified(['english', 'ingles'], engSyns),
+            base: ['english', 'ingles', 'en']
+          });
+        }
+
+        const singleSelectCandidates = [];
+        if (spanRaw && engDisplay) {
+          singleSelectCandidates.push(
+            'spanish and english',
+            'english and spanish',
+            'espanol e ingles',
+            'espanol y ingles',
+            'ingles y espanol',
+            'spanish english',
+            'english spanish',
+            'espanol ingles',
+            'bilingual spanish english',
+            'bilingual',
+            'bilingue'
+          );
+        }
+        if (lang === 'es') {
+          if (spanRaw) singleSelectCandidates.push('espanol nativo', 'espanol', 'castellano', 'spanish');
+          if (engDisplay) singleSelectCandidates.push('ingles c1', 'ingles', 'english');
+        } else {
+          if (engDisplay) singleSelectCandidates.push('english c1', 'english', 'ingles');
+          if (spanRaw) singleSelectCandidates.push('spanish native', 'spanish', 'espanol');
+        }
+
+        return {
+          kind,
+          value: textSummary,
+          optionCandidates: singleSelectCandidates,
+          optionGroups
+        };
+      }
+
+      // Screening, Legal & EEO
+      case 'gender':
+        return {
+          kind,
+          value: s.gender || '',
+          optionCandidates: getOptionSynonyms('gender', s.gender, lang)
+        };
+      case 'authorizedToWork':
+        return {
+          kind,
+          value: formatYesNoValue(s.authorizedToWork, lang),
+          optionCandidates: getOptionSynonyms('authorizedToWork', s.authorizedToWork, lang)
+        };
+      case 'requireSponsorship':
+        return {
+          kind,
+          value: formatYesNoValue(s.requireSponsorship, lang),
+          optionCandidates: getOptionSynonyms('requireSponsorship', s.requireSponsorship, lang)
+        };
+      case 'nonCompeteAgreement':
+        return {
+          kind,
+          value: formatYesNoValue(s.nonCompeteAgreement, lang),
+          optionCandidates: getOptionSynonyms('nonCompeteAgreement', s.nonCompeteAgreement, lang)
+        };
+      case 'willingToRelocate':
+        return {
+          kind,
+          value: formatYesNoValue(s.willingToRelocate, lang),
+          optionCandidates: getOptionSynonyms('willingToRelocate', s.willingToRelocate, lang)
+        };
+      case 'workMode':
+        return {
+          kind,
+          value: s.workMode || '',
+          optionCandidates: getOptionSynonyms('workMode', s.workMode, lang)
+        };
+      case 'noticePeriod': {
+        const isDate = (field.type || '').toLowerCase() === 'date';
+        return {
+          kind,
+          value: isDate ? computeNoticeDate(s.noticePeriod) : (s.noticePeriod || ''),
+          optionCandidates: getOptionSynonyms('noticePeriod', s.noticePeriod, lang)
+        };
+      }
+      case 'salaryExpectation':
+        return { kind, value: s.salaryExpectation || '' };
+      case 'referralSource':
+        return {
+          kind,
+          value: s.referralSource || '',
+          optionCandidates: getOptionSynonyms('referralSource', s.referralSource, lang)
+        };
+      case 'workedBefore':
+        return {
+          kind,
+          value: formatYesNoValue(s.workedBefore, lang),
+          optionCandidates: getOptionSynonyms('workedBefore', s.workedBefore, lang)
+        };
+      case 'over18':
+        return {
+          kind,
+          value: formatYesNoValue(s.over18, lang),
+          optionCandidates: getOptionSynonyms('over18', s.over18, lang)
+        };
+      case 'veteranStatus':
+        return {
+          kind,
+          value: s.veteranStatus || '',
+          optionCandidates: getOptionSynonyms('veteranStatus', s.veteranStatus, lang)
+        };
+      case 'disabilityStatus':
+        return {
+          kind,
+          value: s.disabilityStatus || '',
+          optionCandidates: getOptionSynonyms('disabilityStatus', s.disabilityStatus, lang)
+        };
+      case 'ethnicity':
+        return {
+          kind,
+          value: s.ethnicity || '',
+          optionCandidates: getOptionSynonyms('ethnicity', s.ethnicity, lang)
+        };
+      case 'drivingLicense':
+        return {
+          kind,
+          value: formatYesNoValue(s.drivingLicense, lang),
+          optionCandidates: getOptionSynonyms('drivingLicense', s.drivingLicense, lang)
+        };
+      case 'privacyConsent':
+        if (!s.autoCheckPrivacyConsent) {
+          return { kind, checked: false, value: '', optionCandidates: [] };
+        }
+        return {
+          kind,
+          checked: true,
+          value: lang === 'es' ? 'Sí' : 'Yes',
+          optionCandidates: [
+            'yes', 'si', 'i agree', 'agree', 'i consent', 'consent',
+            'i accept', 'accept', 'acepto', 'consiento', 'i acknowledge', 'acknowledge', 'true'
+          ]
+        };
+      case 'customCheck': {
+        const customAnswer = matchCustomRule(profile, field);
+        if (customAnswer !== null) {
+          return { kind: 'customRule', value: customAnswer, optionCandidates: [customAnswer] };
+        }
+        return null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  const api = {
+    normalizeText,
+    detectLanguage,
+    buildSearchBlob,
+    formatPhone,
+    classifyFieldRaw,
+    isLanguageSubfieldCandidate,
+    resolveFormClassifications,
+    resolveFieldValue,
+    pickBestOption,
+    pickOptionForResolved,
+    pickMatchingOptions,
+    pickOptionsFromGroups
+  };
+
+  root.JobAutofillEngine = api;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this);
