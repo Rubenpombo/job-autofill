@@ -17,9 +17,9 @@ Extension Manifest V3 para Chrome y Brave que rellena formularios de empleo en e
 2. Abre `chrome://extensions` o `brave://extensions` y activa el Modo de desarrollador.
 3. Pulsa "Cargar descomprimida" y selecciona la carpeta del proyecto.
 4. Haz clic en el icono de la extension, abre "Configurar perfil", rellena tus datos y guarda.
-5. En una oferta de empleo, pulsa `Alt+Shift+F` o abre el popup y haz clic en "Rellenar formulario".
+5. En una oferta de empleo, sube primero tu CV y despues pulsa `Alt+Shift+F` (o abre el popup y haz clic en "Rellenar formulario").
 
-Si el portal ha autocompletado mal algun dato desde tu CV, marca "Sobrescribir campos ya rellenos" en el popup y vuelve a ejecutarlo.
+La extension esta pensada para lanzarse tras adjuntar el CV en la candidatura, de forma que el sistema ATS nativo del portal ya haya rellenado la mayor parte de la informacion y la extension complete los campos restantes. Si el portal ha autocompletado mal algun dato desde tu CV, marca "Sobrescribir campos ya rellenos" en el popup y vuelve a ejecutarlo.
 
 ## Tests
 
