@@ -75,18 +75,19 @@
   }
 
   function isConditionalFollowUp(blob, tag, type, isCustomSelect) {
-    if (isCustomSelect) return false;
-    const isFreeText = tag === 'textarea' || (tag === 'input' && (!type || type === 'text'));
-    if (!isFreeText) return false;
     if (
       hasAny(blob, [
-        'if other', 'if you selected', 'self-describe', 'self describe',
-        'if you answered', 'si seleccionaste', 'si respondiste', 'si has respondido',
+        'if other', 'if you selected', 'selected other', 'self-describe', 'self describe',
+        'if you answered', 'si seleccionaste', 'seleccionaste otro', 'si respondiste', 'si has respondido',
         'other please specify', 'otro especificar'
-      ])
+      ]) &&
+      (isCustomSelect || tag === 'textarea' || (tag === 'input' && (!type || type === 'text')))
     ) {
       return true;
     }
+    if (isCustomSelect) return false;
+    const isFreeText = tag === 'textarea' || (tag === 'input' && (!type || type === 'text'));
+    if (!isFreeText) return false;
     const startsWithQuestion = /^(do you|are you|will you|have you|can you|tienes|estas|requieres|necesitas)\b/.test(blob);
     if (!startsWithQuestion) {
       return hasAny(blob, [
@@ -303,6 +304,55 @@
     return hasCompanyTargetWork && hasTemporalOrQuestionFraming;
   }
 
+  function hasWorkAuthCategoryOptions(field) {
+    const opts = getNormalizedOptions(field);
+    if (opts.length < 2) return false;
+    const yesNoRx = /^(?:yes|no|si|true|false|unsure|not sure|no estoy seguro)(?:\b|,|$)/;
+    const categoryRx =
+      /\b(?:citizenship|ciudadania|citizen|ciudadano|permanent\s+residen\w*|residencia\s+permanente|eu\s+settlement|settled\s+status|pre\s+settled|dependent\s+visa|visado\s+familiar|reagrupacion|work\s+permit\s*\/?\s*visa|permiso\s+de\s+trabajo|visado\s+de\s+trabajo|student\s+visa|visado\s+de\s+estudios|estancia\s+por\s+estudios|digital\s+nomad|nomada\s+digital|blue\s+card|tarjeta\s+azul|nie|tie|green\s+card|h\s*1\s*b|l\s*1|tn\s+visa|opt|cpt|ead)\b/;
+    let yesNoHits = 0;
+    let categoryHits = 0;
+    for (const o of opts) {
+      const text = o.text || o.value;
+      if (yesNoRx.test(text)) yesNoHits++;
+      if (categoryRx.test(text)) categoryHits++;
+    }
+    return categoryHits >= 2 && yesNoHits === 0;
+  }
+
+  function isNonBooleanWorkAuthPrompt(sem, field) {
+    if (!sem) return false;
+    if (hasWorkAuthCategoryOptions(field)) {
+      return true;
+    }
+
+    const isBasisOrCategoryPrompt =
+      /\b(?:basis\s+(?:of|for)\s+(?:your\s+)?(?:right\s+to\s+work|work\s+authori[sz]ation|permission\s+to\s+work|employment\s+eligibility|legal\s+right)|right\s+to\s+work\s+basis|on\s+what\s+basis\s+(?:are\s+you|do\s+you)\b|how\s+are\s+you\s+(?:authorized|authorised|eligible|permitted)\s+to\s+work)\b/.test(sem) ||
+      /\b(?:base\s+(?:de|del|para)\s+(?:tu|su)?\s*(?:derecho\s+a\s+trabajar|autorizacion|permiso)|fundamento\s+(?:de|del)\s+(?:tu|su)?\s*(?:derecho\s+a\s+trabajar|autorizacion|permiso)|en\s+virtud\s+de\s+que\s+(?:tienes|posees|cuentas)|como\s+tienes\s+(?:derecho\s+a\s+trabajar|autorizacion|permiso)|con\s+que\s+(?:permiso|visado|visa)\s+(?:cuentas|trabajas|resides))\b/.test(sem) ||
+      /\b(?:type|category|class|classification|kind)\s+of\s+(?:visa|visas|visado|visados|work\s+permit|permit|work\s+authori[sz]ation|employment\s+authori[sz]ation|right\s+to\s+work|immigration\s+status)\b/.test(sem) ||
+      /\b(?:visa|visado|work\s+permit|employment\s+permit|work\s+authori[sz]ation|right\s+to\s+work)\s+(?:type|category|class|classification|document|proof|evidence|number|id|expiry|expiration|validity)\b/.test(sem) ||
+      /\b(?:which|what)\s+(?:type\s+of\s+)?(?:visa|visas|work\s+permit|permit|work\s+authori[sz]ation|right\s+to\s+work)(?:\s+(?:or|and)\s+(?:visa|work\s+permit|permit))?\s+(?:do\s+you|you)\s+(?:hold|have|possess)\b/.test(sem) ||
+      /\b(?:tipo|categoria|clase|modalidad|numero|documento|comprobante|justificante)\s+de\s+(?:visa|visado|permiso\s+de\s+trabajo|permiso\s+de\s+residencia|autorizacion\s+(?:de|para)\s+trabajar|autorizacion\s+laboral|derecho\s+a\s+trabajar)\b/.test(sem) ||
+      /\b(?:que|cual)\s+(?:tipo\s+de\s+)?(?:visa|visado|permiso\s+de\s+trabajo|autorizacion)(?:\s+(?:o|y)\s+(?:visa|visado|permiso))?\s+(?:tienes|posees|utilizas)\b/.test(sem) ||
+      /\b(?:caducidad|vencimiento|expiracion|validez|fecha\s+de\s+(?:caducidad|vencimiento|expiracion))\s+(?:de|del)\s+(?:permiso|visado|visa|autorizacion)\b/.test(sem);
+
+    if (isBasisOrCategoryPrompt) {
+      return true;
+    }
+
+    const asksExplicitStatus =
+      /\b(?:what\s+is|specify|indicate|select|choose|describe|explain)\s+(?:your\s+)?(?:current\s+)?(?:immigration|visa|work\s+authori[sz]ation|right\s+to\s+work|residen\w*|legal)\s+status\b/.test(sem) ||
+      /\b(?:cual\s+es|indica|especifica|selecciona|elige|describe)\s+(?:tu|su)?\s*(?:situacion|estatus|estado)\s+(?:migratori\w*|de\s+residencia|laboral|de\s+permiso|de\s+trabajo)\b/.test(sem) ||
+      /\b(?:current\s+)?(?:immigration|residen\w*|work\s+authori[sz]ation|right\s+to\s+work)\s+status\b/.test(sem) ||
+      /\b(?:situacion|estatus)\s+migratori\w*\b/.test(sem);
+
+    if (asksExplicitStatus && !/\b(?:require\w*|need\w*|requier\w*|necesit\w*)\s+(?:employer\s+|visa\s+)?(?:sponsor\w*|patrocin\w*)\b/.test(sem)) {
+      return true;
+    }
+
+    return false;
+  }
+
   function classifyFieldRaw(field) {
     const type = (field.type || '').toLowerCase();
     const tag = (field.tagName || '').toLowerCase();
@@ -322,7 +372,9 @@
 
     // 1. Privacy / GDPR / Accuracy consent (checkboxes, and selects/radios when unambiguous)
     const isMarketingCheckbox = hasAny(blob, [
-      'newsletter', 'marketing', 'promocion', 'comercial', 'future opportunities',
+      'newsletter', 'marketing', 'promocion', 'comercial',
+      'future opportunities', 'future job opportunities', 'future roles', 'future positions',
+      'futuras oportunidades', 'futuras ofertas', 'futuras vacantes', 'futuros procesos',
       'talent community', 'alerts', 'alertas', 'job alerts'
     ]);
     if (type === 'checkbox') {
@@ -521,6 +573,9 @@
 
     // 6. Screening, Legal & EEO questions
     const sem = toSemanticText(blob);
+    if (isNonBooleanWorkAuthPrompt(sem, field)) {
+      return 'customCheck';
+    }
     const hasWithoutSponsorshipNegation =
       /\b(?:without|sin|no\s+(?:requieres?|requerir|necesitas?|necesitar)|independent\s+of)(?:\s+[a-z0-9]+){0,8}\s+(?:sponsor\w*|visas?|visados?|immigr\w*|migratori\w*|inmigracion|extranjeria|patrocin\w*|esponsor\w*|work\s+permits?|permisos?\s+de\s+trabajo)\b/.test(sem) ||
       /\b(?:do\s+not|don\s*t|dont|not)(?:\s+[a-z0-9]+){0,2}\s+(?:need|require)(?:\s+[a-z0-9]+){0,4}\s+(?:sponsor\w*|visas?|visados?|immigr\w*|migratori\w*|patrocin\w*|work\s+permits?)\b/.test(sem);
@@ -1009,8 +1064,9 @@
       }
       if (
         hasAny(blob, [
-          'current location', /\blocation\b/, /\bubicacion\b/, 'donde resides', 'where are you based',
-          'where are you located', 'lugar de residencia', /\bresidence\b/
+          'current location', 'currently located', /\bwhere\s+are\s+you\s+(?:currently\s+|presently\s+)?located\b/,
+          /\blocation\b/, /\bubicacion\b/, 'ubicacion actual', 'donde resides', 'donde te encuentras',
+          'donde estas ubicado', 'where are you based', 'where are you located', 'lugar de residencia', /\bresidence\b/
         ])
       ) {
         return 'location';
@@ -1153,7 +1209,7 @@
   }
 
   function isProfileLanguageFluent(profile, langKey) {
-    if (!profile || !profile.career) return true;
+    if (!profile || !profile.career) return false;
     const rawLevel = langKey === 'spanish'
       ? (profile.career.spanishLevel || '')
       : (profile.career.englishLevel || '');
@@ -1268,10 +1324,16 @@
       const fGroup = normalizeText(f.groupLabel || '');
 
       if (isPairedLanguageSlot(i)) {
+        const canUseSpanish = Boolean(profile && profile.career && profile.career.spanishLevel);
+        const canUseEnglish = Boolean(profile && profile.career && profile.career.englishLevel);
         let slotLang = null;
         if (kind === 'nativeLanguage') {
-          slotLang = 'spanish';
-          usedSlotLanguages.add('spanish');
+          slotLang = canUseSpanish ? 'spanish' : 'other';
+          if (slotLang === 'spanish') {
+            usedSlotLanguages.add('spanish');
+          } else {
+            resolved[i] = null;
+          }
         } else {
           const existingLang = detectExplicitLanguageName(f.currentValue, true);
           if (existingLang) {
@@ -1279,19 +1341,19 @@
             if (slotLang === 'spanish' || slotLang === 'english') {
               usedSlotLanguages.add(slotLang);
             }
-          } else if (!usedSlotLanguages.has('spanish')) {
+          } else if (canUseSpanish && !usedSlotLanguages.has('spanish')) {
             slotLang = 'spanish';
             usedSlotLanguages.add('spanish');
-          } else if (!usedSlotLanguages.has('english')) {
+          } else if (canUseEnglish && !usedSlotLanguages.has('english')) {
             slotLang = 'english';
             usedSlotLanguages.add('english');
           } else {
             slotLang = 'other';
           }
 
-          if (slotLang === 'spanish') {
+          if (slotLang === 'spanish' && canUseSpanish) {
             resolved[i] = 'languageSlotSpanish';
-          } else if (slotLang === 'english') {
+          } else if (slotLang === 'english' && canUseEnglish) {
             resolved[i] = 'languageSlotEnglish';
           } else {
             resolved[i] = null;
@@ -1629,12 +1691,7 @@
       return [];
     }
 
-    if (
-      [
-        'authorizedToWork', 'requireSponsorship', 'willingToRelocate',
-        'workedBefore', 'over18', 'drivingLicense'
-      ].includes(kind)
-    ) {
+    if (kind === 'authorizedToWork') {
       if (value === 'yes') {
         return [
           'yes', 'si', 'true', 'i am', 'yes, i am', 'i do', 'yes, i do',
@@ -1644,10 +1701,44 @@
       }
       if (value === 'no') {
         return [
+          'no', 'false', 'i do not', 'i don t', 'i dont', 'no, i do not', 'no, i don t',
+          'i am not', 'no, i am not', 'not authorized', 'no estoy autorizado', 'no tengo autorizacion',
+          'i do not currently have', 'i do not have'
+        ];
+      }
+    }
+
+    if (kind === 'requireSponsorship') {
+      if (value === 'yes') {
+        return [
+          'yes', 'si', 'true', 'i do', 'yes, i do', 'i will', 'yes, i will',
+          'i require sponsorship', 'i need sponsorship', 'sponsorship required',
+          'necesito patrocinio', 'requiero patrocinio'
+        ];
+      }
+      if (value === 'no') {
+        return [
           'no', 'false', 'not required', 'not needed', 'no sponsorship needed',
           'no sponsorship required', 'no support needed', 'no support required',
           'no assistance needed', 'no assistance required',
           'no necesito', 'no necesito patrocinio', 'no necesito apoyo', 'no requiero', 'no requerire',
+          'i do not', 'i don t', 'i dont', 'no, i do not', 'no, i don t',
+          'i do not require', 'i do not need', 'i don t need',
+          'will not require', 'i will not', 'i will not need', 'i won t', 'i wont'
+        ];
+      }
+    }
+
+    if (['willingToRelocate', 'workedBefore', 'over18', 'drivingLicense'].includes(kind)) {
+      if (value === 'yes') {
+        return [
+          'yes', 'si', 'true', 'i am', 'yes, i am', 'i do', 'yes, i do',
+          'i have', 'yes, i have', 'i was', 'yes, i was', 'i did', 'yes, i did'
+        ];
+      }
+      if (value === 'no') {
+        return [
+          'no', 'false', 'not required', 'not needed',
           'i do not', 'i don t', 'i dont', 'no, i do not', 'no, i don t',
           'i do not require', 'i do not need', 'i don t need',
           'will not require', 'i will not', 'i will not need', 'i won t', 'i wont',
@@ -1792,22 +1883,30 @@
       const raw = String(value || '').trim();
       if (!raw) return [];
       const list = [raw];
-      const norm = normalizeText(raw);
       const parenMatch = raw.match(/^([^(]+?)\s*\(([^)]+)\)\s*$/);
       if (parenMatch) {
         const left = parenMatch[1].trim();
         const right = parenMatch[2].trim();
         list.push(right, `${right} (${left})`, left);
       }
-      if (norm.includes('uoc') || norm.includes('universitat oberta de catalunya')) {
-        list.push('Universitat Oberta de Catalunya', 'Open University of Catalonia', 'UOC');
-      }
-      if (/^university of\s+/i.test(raw)) {
-        const rest = raw.replace(/^university of\s+/i, '').trim();
-        list.push('Universidad de ' + rest, rest);
-      } else if (/^universidad de\s+/i.test(raw)) {
-        const rest = raw.replace(/^universidad de\s+/i, '').trim();
-        list.push('University of ' + rest, rest);
+      const uniPrefixFamilies = [
+        ['Open University of ', 'Universidad Abierta de ', 'Universitat Oberta de '],
+        ['Autonomous University of ', 'Universidad Autonoma de ', 'Universidad Autónoma de ', 'Universitat Autonoma de ', 'Universitat Autònoma de '],
+        ['Polytechnic University of ', 'Universidad Politecnica de ', 'Universidad Politécnica de ', 'Universitat Politecnica de ', 'Universitat Politècnica de '],
+        ['University of ', 'Universidad de ', 'Universitat de ']
+      ];
+      for (const family of uniPrefixFamilies) {
+        const matchedPrefix = family.find((prefix) => raw.toLowerCase().startsWith(prefix.toLowerCase()));
+        if (matchedPrefix) {
+          const rest = raw.slice(matchedPrefix.length).trim();
+          if (rest) {
+            for (const altPrefix of family) {
+              list.push(altPrefix + rest);
+            }
+            list.push(rest);
+          }
+          break;
+        }
       }
       return Array.from(new Set(list.filter(Boolean)));
     }
@@ -1822,12 +1921,21 @@
         .map((p) => p.trim())
         .filter((p) => p.length >= 4);
       for (const p of parts) list.push(p);
-      if (norm.includes('data science')) {
-        list.push('Data Science', 'Data Analytics', 'Computer Science', 'Information Technology', 'Engineering');
+      if (norm.includes('data science') || norm.includes('ciencia de datos')) {
+        list.push(
+          'Data Science', 'Ciencia de Datos', 'Data Analytics', 'Analitica de Datos',
+          'Computer Science', 'Ingenieria Informatica', 'Information Technology', 'Engineering', 'Ingenieria'
+        );
       } else if (norm.includes('cybersecurity') || norm.includes('ciberseguridad')) {
-        list.push('Cybersecurity', 'Information Security', 'Computer Security', 'Computer Science', 'Information Technology');
+        list.push(
+          'Cybersecurity', 'Ciberseguridad', 'Information Security', 'Seguridad de la Informacion',
+          'Computer Security', 'Seguridad Informatica', 'Computer Science', 'Information Technology'
+        );
       } else if (norm.includes('computer science') || norm.includes('informatica')) {
-        list.push('Computer Science', 'Software Engineering', 'Information Technology', 'Engineering');
+        list.push(
+          'Computer Science', 'Ingenieria Informatica', 'Informatica',
+          'Software Engineering', 'Ingenieria de Software', 'Information Technology', 'Engineering', 'Ingenieria'
+        );
       }
       return Array.from(new Set(list.filter(Boolean)));
     }
@@ -1867,15 +1975,43 @@
     }
 
     if (kind === 'autonomousCommunity' || kind === 'state' || kind === 'province') {
-      const list = [
+      const rawList = [
         value.autonomousCommunity,
         value.state,
         value.province
       ].filter(Boolean);
-      if (list.some((v) => normalizeText(v).includes('asturias'))) {
-        list.push('Principado de Asturias', 'Principality of Asturias', 'Asturias');
+      const list = rawList.slice();
+      const regionPrefixPairs = [
+        ['Comunidad Foral de ', 'Chartered Community of '],
+        ['Comunidad de ', 'Community of '],
+        ['Comunitat ', 'Community of '],
+        ['Comunidad ', 'Community of '],
+        ['Principado de ', 'Principality of '],
+        ['Region de ', 'Region of '],
+        ['Región de ', 'Region of '],
+        ['Provincia de ', 'Province of '],
+        ['State of ', 'Estado de ']
+      ];
+      for (const entry of rawList) {
+        const trimmed = String(entry).trim();
+        let matchedPrefix = false;
+        for (const pair of regionPrefixPairs) {
+          const hit = pair.find((p) => trimmed.toLowerCase().startsWith(p.toLowerCase()));
+          if (hit) {
+            const base = trimmed.slice(hit.length).trim();
+            if (base) {
+              for (const alt of pair) list.push(alt + base);
+              list.push(base);
+            }
+            matchedPrefix = true;
+            break;
+          }
+        }
+        if (!matchedPrefix) {
+          list.push('Comunidad de ' + trimmed, 'Community of ' + trimmed);
+        }
       }
-      return Array.from(new Set(list));
+      return Array.from(new Set(list.filter(Boolean)));
     }
 
     if (kind === 'phoneCountryCode') {
@@ -1932,6 +2068,38 @@
     return String(str || '').replace(/['’]s\b/g, 's').replace(/['’]/g, '');
   }
 
+  function isNegatedCandidate(cand) {
+    return /\b(?:no|not|never|neither|nor|without|don\s*t|dont|doesn\s*t|doesnt|didn\s*t|didnt|haven\s*t|havent|hasn\s*t|hasnt|wasn\s*t|wasnt|weren\s*t|werent|aren\s*t|arent|isn\s*t|isnt|won\s*t|wont|can\s*t|cant|cannot|sin|nunca|jamas|tampoco|ningun|ninguna)\b/.test(
+      cand
+    );
+  }
+
+  function isMatchLocallyNegated(hay, cand) {
+    if (!hay || !cand) return false;
+    const escaped = escapeRegex(cand);
+    const negBeforeRx = new RegExp(
+      '\\b(?:no|not|never|neither|nor|without|don\\s*t|dont|didn\\s*t|didnt|haven\\s*t|havent|wasn\\s*t|wasnt|aren\\s*t|arent|isn\\s*t|isnt|sin|nunca|jamas|tampoco|ningun|ninguna)\\b(?:\\s+(?:a|an|un|una|yet|currently|still|ever|now|aun|todavia|actualmente|estoy|soy|tengo|he|estaba|fui|am|is|are|was|were|have|has|had|do|does|did)){0,2}\\s+' +
+        escaped +
+        '(?:$|\\s)'
+    );
+    if (negBeforeRx.test(hay)) return true;
+
+    const negAfterRx = new RegExp(
+      '(?:^|\\s)' +
+        escaped +
+        '(?:\\s+(?:currently|ever|still|really|actualmente|aun|todavia))?\\s+(?:not|never|no|none|nunca|jamas|tampoco)(?:$|\\s)'
+    );
+    if (negAfterRx.test(hay)) return true;
+
+    return false;
+  }
+
+  function isBarePronounAuxCandidate(cand) {
+    return /^(?:(?:yes|si)\s+)?(?:i\s+(?:am|do|have|was|did|will)|yo\s+(?:soy|estoy|tengo|he)|estoy|tengo|he|soy)$/.test(
+      cand
+    );
+  }
+
   function pickBestOptionSingle(optionsList, candidates) {
     if (!Array.isArray(optionsList) || optionsList.length === 0) return null;
     if (!Array.isArray(candidates) || candidates.length === 0) return null;
@@ -1974,31 +2142,30 @@
       }
     }
 
-    // Tier 2: Word-boundary match (prefer non-negated prefix match on ties)
+    // Tier 2: Word-boundary match (reject locally negated matches for affirmative candidates; prefer prefix matches on ties)
     for (const cand of normCandidates) {
       const isPureNumber = /^\d+$/.test(cand);
-      const candNegated = /^(not|no|never|sin)\b/.test(cand);
+      const candNegated = isNegatedCandidate(cand);
       const rx = new RegExp('(^|\\s)' + escapeRegex(cand) + '($|\\s)');
-      const negPrefixRx = new RegExp('\\b(not|no|never|sin)\\s+(?:yet\\s+)?' + escapeRegex(cand) + '($|\\s)');
       const matches = [];
       for (const entry of prepared) {
-        if (
-          rx.test(entry.optText) ||
-          rx.test(entry.optVal) ||
-          rx.test(entry.optCompact) ||
-          (!isPureNumber && rx.test(entry.optTextSpaces))
-        ) {
-          matches.push(entry);
+        const hitTexts = [];
+        if (rx.test(entry.optText)) hitTexts.push(entry.optText);
+        if (rx.test(entry.optVal)) hitTexts.push(entry.optVal);
+        if (rx.test(entry.optCompact)) hitTexts.push(entry.optCompact);
+        if (!isPureNumber && rx.test(entry.optTextSpaces)) hitTexts.push(entry.optTextSpaces);
+        if (hitTexts.length === 0) continue;
+
+        if (!candNegated && hitTexts.every((h) => isMatchLocallyNegated(h, cand))) {
+          continue;
         }
+        matches.push(entry);
       }
       if (matches.length === 1) {
         return matches[0].opt;
       }
       if (matches.length > 1) {
         matches.sort((a, b) => {
-          const aNeg = !candNegated && negPrefixRx.test(a.optTextSpaces) ? 1 : 0;
-          const bNeg = !candNegated && negPrefixRx.test(b.optTextSpaces) ? 1 : 0;
-          if (aNeg !== bNeg) return aNeg - bNeg;
           const aStart = (a.optTextSpaces.startsWith(cand) || a.optText.startsWith(cand) || a.optVal.startsWith(cand)) ? 0 : 1;
           const bStart = (b.optTextSpaces.startsWith(cand) || b.optText.startsWith(cand) || b.optVal.startsWith(cand)) ? 0 : 1;
           if (aStart !== bStart) return aStart - bStart;
@@ -2011,23 +2178,33 @@
     // Tier 3: Substring match (only for multi-word or >= 6 char candidates to avoid false positives like male/female or her/other)
     for (const cand of normCandidates) {
       if (!cand.includes(' ') && cand.length < 6) continue;
+      if (isBarePronounAuxCandidate(cand)) continue;
+      const candNegated = isNegatedCandidate(cand);
       for (const entry of prepared) {
-        if (entry.optText.includes(cand) || entry.optVal.includes(cand) || entry.optCompact.includes(cand)) {
-          return entry.opt;
+        const hitTexts = [];
+        if (entry.optText.includes(cand)) hitTexts.push(entry.optText);
+        if (entry.optVal.includes(cand)) hitTexts.push(entry.optVal);
+        if (entry.optCompact.includes(cand)) hitTexts.push(entry.optCompact);
+        if (hitTexts.length === 0) continue;
+        if (!candNegated && hitTexts.every((h) => isMatchLocallyNegated(h, cand))) {
+          continue;
         }
+        return entry.opt;
       }
     }
 
-    // Tier 4: All significant tokens match (for multi-word candidates like "Asturias, Spain" matching "Oviedo, Asturias, Spain")
+    // Tier 4: All significant tokens match (for multi-word candidates like "Madrid, Spain" matching "Madrid, Community of Madrid, Spain")
     for (const cand of normCandidates) {
       const tokens = cand.split(/\s+/).filter((t) => t.length >= 3);
       if (tokens.length < 2) continue;
+      const candNegated = isNegatedCandidate(cand);
       let bestEntry = null;
       for (const entry of prepared) {
         const hay = entry.optTextSpaces;
+        if (!candNegated && isMatchLocallyNegated(hay, cand)) continue;
         const allHit = tokens.every((tok) => {
           const rx = new RegExp('(^|\\s)' + escapeRegex(tok) + '($|\\s)');
-          return rx.test(hay);
+          return rx.test(hay) && (candNegated || !isMatchLocallyNegated(hay, tok));
         });
         if (allHit) {
           if (!bestEntry || entry.optText.length < bestEntry.optText.length) {
@@ -2452,13 +2629,17 @@
             ? ['Inglés (Reino Unido)', 'Inglés (Estados Unidos)', 'English (United Kingdom)', 'English (United States)']
             : ['English (United Kingdom)', 'English (United States)', 'Inglés (Reino Unido)', 'Inglés (Estados Unidos)']
         };
-      case 'languageFluentYes':
+      case 'languageFluentYes': {
+        if (!isProfileLanguageFluent(profile, 'spanish') && !isProfileLanguageFluent(profile, 'english')) {
+          return { kind, checked: false, value: '', optionCandidates: [] };
+        }
         return {
           kind,
           checked: true,
           value: lang === 'es' ? 'Sí' : 'Yes',
           optionCandidates: ['yes', 'si', 'true']
         };
+      }
       case 'languages': {
         const spanRaw = c.spanishLevel || '';
         const engDisplay = c.englishLevel || '';
@@ -2515,18 +2696,20 @@
             'bilingue'
           );
         }
+        const spanQualified = spanRaw ? buildQualified(['spanish', 'espanol', 'castellano'], spanSyns) : [];
+        const engQualified = engDisplay ? buildQualified(['english', 'ingles'], engSyns) : [];
         if (lang === 'es') {
-          if (spanRaw) singleSelectCandidates.push('espanol nativo', 'espanol', 'castellano', 'spanish');
-          if (engDisplay) singleSelectCandidates.push('ingles c1', 'ingles', 'english');
+          if (spanRaw) singleSelectCandidates.push(...spanQualified, 'espanol', 'castellano', 'spanish');
+          if (engDisplay) singleSelectCandidates.push(...engQualified, 'ingles', 'english');
         } else {
-          if (engDisplay) singleSelectCandidates.push('english c1', 'english', 'ingles');
-          if (spanRaw) singleSelectCandidates.push('spanish native', 'spanish', 'espanol');
+          if (engDisplay) singleSelectCandidates.push(...engQualified, 'english', 'ingles');
+          if (spanRaw) singleSelectCandidates.push(...spanQualified, 'spanish', 'espanol');
         }
 
         return {
           kind,
           value: textSummary,
-          optionCandidates: singleSelectCandidates,
+          optionCandidates: Array.from(new Set(singleSelectCandidates)),
           optionGroups
         };
       }

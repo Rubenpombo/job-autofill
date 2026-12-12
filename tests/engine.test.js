@@ -91,6 +91,8 @@ test('Default profile has no personal data and leaves sensitive fields empty', (
   assert.equal(DEFAULT_PROFILE.personal.portfolio, '');
   assert.equal(DEFAULT_PROFILE.career.currentCompany, '');
   assert.equal(DEFAULT_PROFILE.career.university, '');
+  assert.equal(DEFAULT_PROFILE.career.englishLevel, '');
+  assert.equal(DEFAULT_PROFILE.career.spanishLevel, '');
   assert.equal(DEFAULT_PROFILE.screening.authorizedToWork, '');
   assert.equal(DEFAULT_PROFILE.screening.requireSponsorship, '');
 
@@ -99,6 +101,10 @@ test('Default profile has no personal data and leaves sensitive fields empty', (
   assert.equal(engine.resolveFieldValue('requireSponsorship', emptyProfile, { tagName: 'select', label: 'Require sponsorship?' }).value, '');
   assert.equal(engine.resolveFieldValue('englishLevel', emptyProfile, { tagName: 'select', label: 'English' }).value, '');
   assert.equal(engine.resolveFieldValue('spanishLevel', emptyProfile, { tagName: 'select', label: 'Spanish' }).value, '');
+  assert.equal(engine.resolveFieldValue('languages', emptyProfile, { tagName: 'select', label: 'Languages' }).value, '');
+  assert.equal(engine.resolveFieldValue('nativeLanguage', emptyProfile, { tagName: 'select', label: 'Native Language' }).value, '');
+  assert.equal(engine.resolveFieldValue('nativeEnglishCheck', emptyProfile, { tagName: 'select', label: 'Native English Speaker?' }).value, '');
+  assert.equal(engine.resolveFieldValue('languageFluentYes', emptyProfile, { tagName: 'input', type: 'checkbox', label: 'I am fluent in this language' }).checked, false);
   assert.equal(engine.resolveFieldValue('phoneCountryCode', emptyProfile, { tagName: 'select', label: 'Country Phone Code' }).value, '');
 });
 
@@ -193,7 +199,7 @@ test('Location granularities: single location, community, province, city fallbac
   const comRes = engine.resolveFieldValue('autonomousCommunity', sampleProfile, fields[2]);
   const pickedCom = engine.pickBestOption(
     [
-      { value: 'as', text: 'Principado de Asturias' },
+      { value: 'vc', text: 'Comunidad Valenciana' },
       { value: 'md', text: 'Comunidad de Madrid' }
     ],
     comRes.optionCandidates
@@ -657,8 +663,17 @@ test('Language Skill(s), Languages, Spanish (Native) and English (C1) across inp
     { tagName: 'select', label: 'Overall Proficiency', groupLabel: 'Languages' }
   ];
   assert.deepEqual(
-    engine.resolveFormClassifications(pairedFields),
+    engine.resolveFormClassifications(pairedFields, sampleProfile),
     ['languageSlotSpanish', 'languageFluentYes', 'spanishLevel', 'languageSlotEnglish', 'languageFluentYes', 'englishLevel']
+  );
+  // Without a configured profile, paired language rows never assume default languages or fluency
+  assert.deepEqual(
+    engine.resolveFormClassifications(pairedFields),
+    [null, null, 'customCheck', null, null, 'customCheck']
+  );
+  assert.deepEqual(
+    engine.resolveFormClassifications(pairedFields, normalizeProfile(DEFAULT_PROFILE)),
+    [null, null, 'customCheck', null, null, 'customCheck']
   );
   assert.equal(engine.resolveFieldValue('languageSlotSpanish', sampleProfile, pairedFields[0]).value, 'Spanish');
   assert.equal(engine.resolveFieldValue('languageSlotEnglish', sampleProfile, pairedFields[3]).value, 'English');
@@ -1679,5 +1694,277 @@ test('Semantic generalization for immigration/sponsorship and worked-before acro
       supportRes
     ).value,
     'noreq'
+  );
+});
+
+test('No hardcoded language defaults: profile-driven levels, single-select languages, and generic bilingual region/university/field aliases', () => {
+  // 1. Profile with B2 English and C1 Spanish must NOT default to C1/Native in single-select or paired rows
+  const customLangProfile = normalizeProfile({
+    career: { englishLevel: 'B2', spanishLevel: 'C1' }
+  });
+  const langEnSelect = engine.resolveFieldValue('languages', customLangProfile, { tagName: 'select', label: 'Languages' });
+  const langEsSelect = engine.resolveFieldValue('languages', customLangProfile, { tagName: 'select', label: 'Idiomas' });
+  assert.equal(langEnSelect.value, 'Spanish (C1), English (B2)');
+  assert.equal(langEsSelect.value, 'Español (C1), Inglés (B2)');
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'en_b2', text: 'English B2' },
+        { value: 'en_c1', text: 'English C1' }
+      ],
+      langEnSelect.optionCandidates
+    ).value,
+    'en_b2'
+  );
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'es_nat', text: 'Español Nativo' },
+        { value: 'es_c1', text: 'Español C1' }
+      ],
+      langEsSelect.optionCandidates
+    ).value,
+    'es_c1'
+  );
+
+  // 2. Profile with ONLY English (B2) and empty Spanish: paired slot 1 resolves to English (not Spanish) and non-fluent
+  const englishOnlyB2 = normalizeProfile({ career: { englishLevel: 'B2', spanishLevel: '' } });
+  const oneRowPaired = [
+    { tagName: 'select', label: 'Language', groupLabel: 'Languages' },
+    { tagName: 'input', type: 'checkbox', label: 'I am fluent in this language', groupLabel: 'Languages' },
+    { tagName: 'select', label: 'Overall Proficiency', groupLabel: 'Languages' }
+  ];
+  assert.deepEqual(
+    engine.resolveFormClassifications(oneRowPaired, englishOnlyB2),
+    ['languageSlotEnglish', null, 'englishLevel']
+  );
+
+  // 3. Generalized bilingual autonomous community / region prefixes (EN/ES)
+  const regionProfile = normalizeProfile({
+    location: { autonomousCommunity: 'Region de Murcia', state: 'Murcia', province: 'Murcia' }
+  });
+  const comRes = engine.resolveFieldValue('autonomousCommunity', regionProfile, { tagName: 'select', label: 'Autonomous Community' });
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'cat', text: 'Catalonia' },
+        { value: 'mur', text: 'Region of Murcia' }
+      ],
+      comRes.optionCandidates
+    ).value,
+    'mur'
+  );
+  const bareRegionProfile = normalizeProfile({
+    location: { autonomousCommunity: 'Valencia', state: 'Valencia', province: 'Valencia' }
+  });
+  const bareComRes = engine.resolveFieldValue('autonomousCommunity', bareRegionProfile, { tagName: 'select', label: 'Comunidad Autonoma' });
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'mad', text: 'Comunidad de Madrid' },
+        { value: 'val', text: 'Comunidad de Valencia' }
+      ],
+      bareComRes.optionCandidates
+    ).value,
+    'val'
+  );
+
+  // 4. Generalized bilingual university prefixes & parenthetical acronyms (EN/ES)
+  const polyProfile = normalizeProfile({ career: { university: 'Polytechnic University of Madrid (UPM)' } });
+  const polyRes = engine.resolveFieldValue('university', polyProfile, { tagName: 'select', label: 'Universidad' });
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'uab', text: 'Universidad Autónoma de Barcelona' },
+        { value: 'upm', text: 'UPM (Polytechnic University of Madrid)' }
+      ],
+      polyRes.optionCandidates
+    ).value,
+    'upm'
+  );
+  const autoProfile = normalizeProfile({ career: { university: 'Universidad Autónoma de Barcelona' } });
+  const autoRes = engine.resolveFieldValue('university', autoProfile, { tagName: 'select', label: 'University' });
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'uam', text: 'Autonomous University of Madrid' },
+        { value: 'uab', text: 'Autonomous University of Barcelona' }
+      ],
+      autoRes.optionCandidates
+    ).value,
+    'uab'
+  );
+
+  // 5. Generalized bilingual field-of-study synonyms (EN/ES)
+  const esFosProfile = normalizeProfile({ career: { fieldOfStudy: 'Ciencia de Datos' } });
+  const esFosRes = engine.resolveFieldValue('fieldOfStudy', esFosProfile, { tagName: 'select', label: 'Discipline' });
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'law', text: 'Law' },
+        { value: 'ds', text: 'Data Science' }
+      ],
+      esFosRes.optionCandidates
+    ).value,
+    'ds'
+  );
+  const enCyberProfile = normalizeProfile({ career: { fieldOfStudy: 'Cybersecurity' } });
+  const enCyberRes = engine.resolveFieldValue('fieldOfStudy', enCyberProfile, { tagName: 'select', label: 'Especialidad' });
+  assert.equal(
+    engine.pickBestOption(
+      [
+        { value: 'bio', text: 'Biología' },
+        { value: 'sec', text: 'Ciberseguridad' }
+      ],
+      enCyberRes.optionCandidates
+    ).value,
+    'sec'
+  );
+});
+
+test('Right-to-work basis/type/status prompts (EN/ES), negation polarity guard, and Ashby location/consent guards', () => {
+  // 1. Non-boolean right-to-work / visa-basis / status prompts (EN/ES) must NOT classify as authorizedToWork, requireSponsorship, or country
+  const basisOptions = [
+    { value: 'cit', text: 'Citizenship' },
+    { value: 'pr', text: 'Permanent Residence' },
+    { value: 'eus', text: 'EU Settlement' },
+    { value: 'dep', text: 'Dependent Visa' },
+    { value: 'wp', text: 'Work permit/visa' },
+    { value: 'stu', text: 'Student Visa' },
+    { value: 'dnv', text: 'Digital nomad visa' },
+    { value: 'ebc', text: 'EU Blue Card' },
+    { value: 'none', text: 'I do not currently have the right to work without employer sponsorship' },
+    { value: 'other', text: 'Other' }
+  ];
+
+  const nonBooleanPrompts = [
+    {
+      tagName: 'input',
+      type: 'text',
+      isCustomSelect: true,
+      label: 'What is the basis of your right to work in the country where you are applying for this position?*'
+    },
+    { tagName: 'select', label: 'On what basis are you authorized to work in this country?' },
+    { tagName: 'select', label: 'What type of visa or work permit do you hold?' },
+    { tagName: 'select', label: 'Right to work status' },
+    { tagName: 'select', label: 'Work authorization type' },
+    { tagName: 'input', type: 'text', label: 'Visa expiry date' },
+    { tagName: 'select', label: '¿Cuál es la base de tu derecho a trabajar en el país al que aplicas?' },
+    { tagName: 'select', label: '¿Qué tipo de permiso de trabajo o visado tienes?' },
+    { tagName: 'select', label: '¿Cuál es tu situación migratoria actual?' },
+    { tagName: 'input', type: 'text', label: 'Fecha de caducidad del permiso de trabajo' },
+    { tagName: 'select', label: 'Right to work', options: basisOptions },
+    {
+      tagName: 'select',
+      label: 'Autorización de trabajo',
+      options: [
+        { value: 'c', text: 'Ciudadanía' },
+        { value: 'rp', text: 'Residencia permanente' },
+        { value: 'ta', text: 'Tarjeta Azul UE' }
+      ]
+    }
+  ];
+
+  for (const field of nonBooleanPrompts) {
+    const kind = engine.classifyFieldRaw(field);
+    assert.equal(kind, 'customCheck', `Expected customCheck (unfilled unless customRule) for: ${field.label}`);
+  }
+
+  // 2. Affirmative boolean candidates must NEVER pick a negated option (EN/ES, Tier 2 & Tier 3)
+  const authYesRes = engine.resolveFieldValue('authorizedToWork', sampleProfile, {
+    tagName: 'select',
+    label: 'Do you have the right to work?'
+  });
+  assert.equal(engine.pickOptionForResolved(basisOptions, authYesRes), null);
+
+  assert.equal(
+    engine.pickOptionForResolved(
+      [
+        { value: 'other', text: 'Other' },
+        { value: 'neg1', text: 'I am not authorized to work' },
+        { value: 'neg2', text: "I don't have work authorization" },
+        { value: 'neg3', text: 'No estoy autorizado para trabajar' }
+      ],
+      authYesRes
+    ),
+    null
+  );
+
+  // When authorizedToWork is explicitly "no", the negated option IS matched
+  const authNoProfile = normalizeProfile({ screening: { authorizedToWork: 'no' } });
+  const authNoRes = engine.resolveFieldValue('authorizedToWork', authNoProfile, {
+    tagName: 'select',
+    label: 'Do you have the right to work?'
+  });
+  assert.equal(engine.pickOptionForResolved(basisOptions, authNoRes).value, 'none');
+
+  // Worked-before affirmative ("I have") must not match "I have never worked here"
+  const workedYesProfile = normalizeProfile({ screening: { workedBefore: 'yes' } });
+  const workedYesRes = engine.resolveFieldValue('workedBefore', workedYesProfile, {
+    tagName: 'select',
+    label: 'Have you worked here before?'
+  });
+  assert.equal(
+    engine.pickOptionForResolved(
+      [
+        { value: 'never', text: 'I have never worked here' },
+        { value: 'not', text: 'I did not work there' }
+      ],
+      workedYesRes
+    ),
+    null
+  );
+
+  // 3. Paired Ashby Yes/No question above the basis dropdown still classifies and matches properly
+  const ashbyYesNoField = {
+    tagName: 'input',
+    type: 'radio',
+    label: 'Do you currently have the legal right to work in the country where you are applying for this position, without requiring employer sponsorship?*',
+    groupLabel: 'Do you currently have the legal right to work in the country where you are applying for this position, without requiring employer sponsorship?*',
+    options: [
+      { value: 'yes', text: 'Yes, I do not require sponsorship now or in the future.' },
+      { value: 'no_now', text: 'No, I require sponsorship now.' },
+      { value: 'no_future', text: 'No, I will require sponsorship in the future.' },
+      { value: 'unsure', text: 'Unsure.' }
+    ]
+  };
+  assert.equal(engine.classifyFieldRaw(ashbyYesNoField), 'authorizedToWork');
+  const ashbyYesNoRes = engine.resolveFieldValue('authorizedToWork', sampleProfile, ashbyYesNoField);
+  assert.equal(engine.pickOptionForResolved(ashbyYesNoField.options, ashbyYesNoRes).value, 'yes');
+
+  // 4. Ashby location, conditional "Selected 'Other'?" follow-up, and future-job-opportunities consent checkbox (EN/ES)
+  assert.equal(
+    engine.classifyFieldRaw({ tagName: 'input', type: 'text', isCustomSelect: true, label: 'Where are you currently located?*' }),
+    'location'
+  );
+  assert.equal(
+    engine.classifyFieldRaw({ tagName: 'input', type: 'text', isCustomSelect: true, label: '¿Dónde te encuentras ubicado actualmente?' }),
+    'location'
+  );
+  assert.equal(
+    engine.classifyFieldRaw({ tagName: 'input', type: 'text', isCustomSelect: true, label: "Selected 'Other'? Please enter your location below." }),
+    'customCheck'
+  );
+  assert.equal(
+    engine.classifyFieldRaw({ tagName: 'input', type: 'text', isCustomSelect: true, label: "Si seleccionaste 'Otro', indica tu ubicación." }),
+    'customCheck'
+  );
+  assert.equal(
+    engine.classifyFieldRaw({
+      tagName: 'input',
+      type: 'checkbox',
+      label: 'I agree',
+      groupLabel: 'Do you agree to allow Pleo to contact you about future job opportunities?'
+    }),
+    null
+  );
+  assert.equal(
+    engine.classifyFieldRaw({
+      tagName: 'input',
+      type: 'checkbox',
+      label: 'Acepto',
+      groupLabel: '¿Aceptas que te contactemos sobre futuras ofertas de empleo?'
+    }),
+    null
   );
 });
