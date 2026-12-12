@@ -1968,3 +1968,93 @@ test('Right-to-work basis/type/status prompts (EN/ES), negation polarity guard, 
     null
   );
 });
+
+test('Bilingual resume file input classification, ATS parsing indicators, and post-ATS core correction', () => {
+  // 1. Resume / CV file inputs (EN & ES)
+  assert.equal(
+    engine.classifyFileInput({ label: 'Upload Resume / CV', accept: '.pdf,.doc,.docx' }, 2),
+    'resume'
+  );
+  assert.equal(
+    engine.classifyFileInput({ label: 'Adjuntar curriculum vitae (PDF)', accept: 'application/pdf' }, 2),
+    'resume'
+  );
+  assert.equal(
+    engine.classifyFileInput({ nearbyText: 'Hoja de vida', name: 'document' }, 2),
+    'resume'
+  );
+  // Single unlabeled PDF input falls back to resume
+  assert.equal(
+    engine.classifyFileInput({ accept: '.pdf' }, 1),
+    'resume'
+  );
+  // Single image input must NOT be treated as resume
+  assert.equal(
+    engine.classifyFileInput({ accept: 'image/png,image/jpeg' }, 1),
+    'ignore'
+  );
+
+  // 2. Negative guards (EN & ES)
+  assert.equal(
+    engine.classifyFileInput({ label: 'Cover Letter' }, 2),
+    'cover_letter'
+  );
+  assert.equal(
+    engine.classifyFileInput({ label: 'Carta de presentacion' }, 2),
+    'cover_letter'
+  );
+  assert.equal(
+    engine.classifyFileInput({ label: 'Academic Transcript / Expediente academico' }, 2),
+    'ignore'
+  );
+  assert.equal(
+    engine.classifyFileInput({ label: 'Foto de perfil / Headshot' }, 2),
+    'ignore'
+  );
+  assert.equal(
+    engine.classifyFileInput({ label: 'Additional documents / Otros documentos' }, 2),
+    'ignore'
+  );
+
+  // 3. ATS parsing text indicators (EN & ES)
+  assert.equal(engine.isAtsParsingText('Parsing your resume...'), true);
+  assert.equal(engine.isAtsParsingText('Analizando tu curriculum, espera un momento...'), true);
+  assert.equal(engine.isAtsParsingText('Uploading CV file'), true);
+  assert.equal(engine.isAtsParsingText('Submit application'), false);
+  assert.equal(engine.isAtsParsingText('Enviar candidatura'), false);
+
+  // 4. Smart post-ATS core field correction
+  const corrOpts = { correctParsedCoreFields: true };
+  assert.equal(
+    engine.shouldCorrectParsedValue('lastName', 'Garcia', { value: 'Garcia Lopez' }, corrOpts),
+    true
+  );
+  assert.equal(
+    engine.shouldCorrectParsedValue('lastName', 'García López', { value: 'Garcia Lopez' }, corrOpts),
+    false
+  );
+  assert.equal(
+    engine.shouldCorrectParsedValue('phone', '600123456', { value: '+34 600 123 456' }, corrOpts),
+    true
+  );
+  assert.equal(
+    engine.shouldCorrectParsedValue('linkedin', 'linkedin.com/in/alex', { value: 'https://linkedin.com/in/alex' }, corrOpts),
+    true
+  );
+  // Non-core fields (e.g. currentCompany / customRule) must NOT be overwritten by post-ATS correction
+  assert.equal(
+    engine.shouldCorrectParsedValue('currentCompany', 'Parsed Corp', { value: 'Acme Analytics' }, corrOpts),
+    false
+  );
+  assert.equal(
+    engine.shouldCorrectParsedValue('lastName', 'Garcia', { value: 'Garcia Lopez' }, { correctParsedCoreFields: false }),
+    false
+  );
+
+  // 5. Automation profile defaults remain empty/off for shareable privacy
+  const clean = normalizeProfile({});
+  assert.equal(clean.automation.bridgeUrl, '');
+  assert.equal(clean.automation.bridgeToken, '');
+  assert.equal(clean.automation.enableSubmittedEvent, false);
+  assert.equal(clean.automation.correctParsedCoreFields, true);
+});

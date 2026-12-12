@@ -2828,12 +2828,123 @@
     }
   }
 
+  const CORE_CORRECTION_KINDS = new Set([
+    'firstName',
+    'preferredName',
+    'middleName',
+    'lastName',
+    'firstSurname',
+    'secondSurname',
+    'fullName',
+    'email',
+    'phone',
+    'phoneCountryCode',
+    'linkedin',
+    'github',
+    'portfolio',
+    'portfolioOrGithub',
+    'city',
+    'province',
+    'state',
+    'autonomousCommunity',
+    'country',
+    'postalCode'
+  ]);
+
+  function normalizeForComparison(kind, value) {
+    if (!value) return '';
+    const raw = String(value).trim();
+    if (kind === 'linkedin' || kind === 'github' || kind === 'portfolio' || kind === 'portfolioOrGithub') {
+      return raw.toLowerCase().replace(/\/+$/, '');
+    }
+    if (kind === 'phone') {
+      return raw.replace(/\s+/g, ' ').trim();
+    }
+    return normalizeText(raw);
+  }
+
+  function shouldCorrectParsedValue(fieldKind, currentVal, resolved, opts) {
+    if (!opts || !opts.correctParsedCoreFields) return false;
+    if (!fieldKind || !CORE_CORRECTION_KINDS.has(fieldKind)) return false;
+    const curr = String(currentVal || '').trim();
+    if (!curr) return false;
+    if (!resolved || !resolved.value) return false;
+    const expected = String(resolved.value).trim();
+    if (!expected) return false;
+
+    const normCurr = normalizeForComparison(fieldKind, curr);
+    const normExp = normalizeForComparison(fieldKind, expected);
+    if (!normExp || normCurr === normExp) return false;
+
+    // For URL fields, preserve exact scheme/format from profile if ATS stripped https:// or trailing path
+    if (fieldKind === 'linkedin' || fieldKind === 'github' || fieldKind === 'portfolio' || fieldKind === 'portfolioOrGithub') {
+      return normCurr !== normExp;
+    }
+
+    // For phone, allow exact formatting correction (prefix, spacing)
+    if (fieldKind === 'phone') {
+      return curr !== expected;
+    }
+
+    return normCurr !== normExp;
+  }
+
+  function classifyFileInput(meta, totalFileInputs) {
+    const f = meta || {};
+    const blob = normalizeText(
+      [
+        f.label,
+        f.ariaLabel,
+        f.name,
+        f.id,
+        f.placeholder,
+        f.sectionHeader,
+        f.groupLabel,
+        f.dataAutomationId,
+        f.nearbyText
+      ]
+        .filter(Boolean)
+        .join(' ')
+    );
+    const accept = normalizeText(f.accept || '');
+
+    // Negative guards (bilingual EN/ES) for non-resume document uploads
+    const isCoverLetter = /\b(cover letter|motivation letter|letter of motivation|carta de presentacion|carta de motivacion|carta presentacion|carta motivacion)\b/.test(blob);
+    if (isCoverLetter) return 'cover_letter';
+
+    const isNonResume = /\b(photo|photograph|picture|avatar|headshot|image|foto|fotografia|imagen|transcript|academic record|expediente|notas|diploma|degree certificate|certificate|certificado|portfolio|portafolio|work sample|muestra|writing sample|id card|identity|dni|nie|passport|pasaporte|visa|work permit|permiso de trabajo|driver.?s? license|carnet de conducir|reference|referencia|recommendation|recomendacion|additional document|other document|supporting document|otros documentos|documento adicional|anexo)\b/.test(blob);
+    if (isNonResume) return 'ignore';
+
+    // Positive signals (bilingual EN/ES) for resume/CV
+    const isResume = /\b(resume|cv|c\.v\.|curriculum|curriculo|curriculum vitae|hoja de vida|vida laboral|adjuntar cv|subir cv|cargar cv|upload resume|attach resume|autofill with resume|autocompletar con cv|rellenar con cv)\b/.test(blob);
+    if (isResume) return 'resume';
+
+    // Fallback: if there is a single PDF-accepting file input on the page with no conflicting label
+    const acceptsPdf = !accept || accept.includes('pdf') || accept.includes('doc') || accept.includes('*');
+    if (totalFileInputs === 1 && acceptsPdf && !/\b(image|png|jpg|jpeg|gif|video|audio)\b/.test(accept)) {
+      return 'resume';
+    }
+
+    return 'ignore';
+  }
+
+  function isAtsParsingText(text) {
+    const norm = normalizeText(text || '');
+    if (!norm) return false;
+    return /\b(parsing|extracting|uploading|processing|reading|analyzing|autofilling|importing|analizando|extrayendo|subiendo|procesando|leyendo|autocompletando|importando)\b/.test(norm) &&
+      /\b(resume|cv|curriculum|curriculo|file|archivo|document|documento|profile|perfil|application|solicitud)\b/.test(norm);
+  }
+
   const api = {
     normalizeText,
     detectLanguage,
     buildSearchBlob,
     formatPhone,
     classifyFieldRaw,
+    classifyFileInput,
+    isAtsParsingText,
+    shouldCorrectParsedValue,
+    CORE_CORRECTION_KINDS,
     isLanguageSubfieldCandidate,
     resolveFormClassifications,
     resolveFieldValue,

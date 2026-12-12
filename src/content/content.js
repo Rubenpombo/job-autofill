@@ -1296,9 +1296,12 @@
     ].join(';');
 
     const text = document.createElement('div');
-    const pendingCount = summary.pendingRequired.length;
-    text.textContent = `Job Autofill: ${summary.filled} rellenados` +
-      (pendingCount > 0 ? ` | ${pendingCount} obligatorios pendientes` : ' | Listo para revisar');
+    const pendingCount = (summary.pendingRequired || []).length;
+    const parts = [`Job Autofill: ${summary.filled || 0} rellenados`];
+    if (summary.corrected > 0) parts.push(`${summary.corrected} corregidos`);
+    if (summary.uploadedCv) parts.push(`CV: ${summary.uploadedCv}`);
+    parts.push(pendingCount > 0 ? `${pendingCount} obligatorios pendientes` : 'Listo para revisar');
+    text.textContent = parts.join(' | ');
 
     const clearBtn = document.createElement('button');
     clearBtn.type = 'button';
@@ -1316,6 +1319,30 @@
 
     box.appendChild(text);
     box.appendChild(clearBtn);
+    document.body.appendChild(box);
+  }
+
+  function showStatusToast(message) {
+    if (window !== window.top) return;
+    const existing = document.getElementById(TOAST_ID);
+    if (existing) existing.remove();
+    const box = document.createElement('div');
+    box.id = TOAST_ID;
+    box.style.cssText = [
+      'position:fixed',
+      'bottom:18px',
+      'right:18px',
+      'z-index:2147483647',
+      'background:#0f172a',
+      'color:#f8fafc',
+      'font-family:system-ui,-apple-system,sans-serif',
+      'font-size:13px',
+      'padding:12px 14px',
+      'border-radius:10px',
+      'box-shadow:0 10px 25px rgba(0,0,0,0.35)',
+      'border:1px solid #38bdf8'
+    ].join(';');
+    box.textContent = String(message || 'Job Autofill...');
     document.body.appendChild(box);
   }
 
@@ -2019,6 +2046,7 @@
     }
 
     let filled = 0;
+    let corrected = 0;
     let skipped = 0;
     const pendingRequired = [];
 
@@ -2222,40 +2250,240 @@
 
       // Standard text / email / tel / url / number / date / textarea
       const currentVal = (el.value || '').trim();
-      if (currentVal && !opts.overwrite) {
+      let effectiveResolved = resolved;
+      if (fieldKind === 'phone') {
+        item.meta.hasAdjacentCountryCode = hasRelatedPhoneCountryCode(i, descriptors, classifications);
+        effectiveResolved = engine.resolveFieldValue(fieldKind, profile, item.meta, opts);
+      }
+
+      const isPostAtsCorrection =
+        Boolean(currentVal) &&
+        !opts.overwrite &&
+        typeof engine.shouldCorrectParsedValue === 'function' &&
+        engine.shouldCorrectParsedValue(fieldKind, currentVal, effectiveResolved, opts);
+
+      if (currentVal && !opts.overwrite && !isPostAtsCorrection) {
         skipped++;
         continue;
       }
 
-      if (fieldKind === 'phone') {
-        item.meta.hasAdjacentCountryCode = hasRelatedPhoneCountryCode(i, descriptors, classifications);
-        const refreshed = engine.resolveFieldValue(fieldKind, profile, item.meta, opts);
-        if (refreshed && refreshed.value) {
-          setNativeValue(el, refreshed.value);
-          markElement(el, 'filled');
-          filled++;
-          continue;
-        }
-      }
-
-      if (resolved && resolved.value) {
-        setNativeValue(el, resolved.value);
+      if (effectiveResolved && effectiveResolved.value) {
+        setNativeValue(el, effectiveResolved.value);
         markElement(el, 'filled');
-        filled++;
+        if (isPostAtsCorrection) {
+          corrected++;
+        } else {
+          filled++;
+        }
       } else if (!currentVal && isRequiredField(el, item.meta)) {
         markElement(el, 'pending');
         pendingRequired.push(item.meta.label || item.meta.placeholder || item.meta.name || 'Campo obligatorio');
       }
     }
 
-    const summary = { filled, skipped, pendingRequired };
+    const summary = { filled, corrected, skipped, pendingRequired };
     if (!opts.deferToast) {
       showToast(summary);
     }
     return summary;
   }
 
+  function collectPageContext() {
+    const headings = [];
+    const seen = new Set();
+    for (const el of querySelectorAllDeep(document, 'h1, h2, [data-automation-id="jobPostingHeader"]')) {
+      const txt = getCleanNodeText(el, null).replace(/\s+/g, ' ').trim();
+      if (txt && txt.length >= 2 && txt.length <= 160 && !seen.has(txt)) {
+        seen.add(txt);
+        headings.push(txt);
+        if (headings.length >= 12) break;
+      }
+    }
+    return {
+      url: window.location.href || '',
+      title: document.title || '',
+      headings
+    };
+  }
+
+  function decodeBase64ToBytes(base64) {
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  function buildFileInputMeta(input) {
+    const wrapper =
+      input.closest('[data-automation-id], [class*="upload"], [class*="resume"], [class*="dropzone"], fieldset, section, label') ||
+      input.parentElement;
+    const nearbyText = wrapper ? getCleanNodeText(wrapper, input).slice(0, 260) : '';
+    const sectionHeader = findSectionHeader(input);
+    const label = findAssociatedLabelText(input);
+    return {
+      label,
+      ariaLabel: input.getAttribute('aria-label') || '',
+      name: input.name || '',
+      id: input.id || '',
+      placeholder: input.getAttribute('placeholder') || '',
+      accept: input.getAttribute('accept') || '',
+      dataAutomationId: input.getAttribute('data-automation-id') || '',
+      sectionHeader,
+      nearbyText
+    };
+  }
+
+  function uploadResumeFile(filePayload, options) {
+    const engine = globalThis.JobAutofillEngine;
+    const opts = Object.assign({ overwrite: false }, options || {});
+    if (!filePayload || !filePayload.bytesBase64 || !filePayload.filename) {
+      return { uploaded: false, reason: 'missing_payload' };
+    }
+
+    const fileInputs = querySelectorAllDeep(document, 'input[type="file"]').filter((el) => !el.disabled);
+    if (fileInputs.length === 0) {
+      return { uploaded: false, reason: 'no_file_input' };
+    }
+
+    let targetInput = null;
+    for (const input of fileInputs) {
+      const meta = buildFileInputMeta(input);
+      const kind = engine.classifyFileInput(meta, fileInputs.length);
+      if (kind === 'resume') {
+        targetInput = input;
+        break;
+      }
+    }
+
+    if (!targetInput) {
+      return { uploaded: false, reason: 'no_resume_input' };
+    }
+
+    if (targetInput.files && targetInput.files.length > 0 && !opts.overwrite) {
+      return { uploaded: false, alreadyHasFile: true, existingName: targetInput.files[0].name };
+    }
+
+    const bytes = decodeBase64ToBytes(filePayload.bytesBase64);
+    const file = new File([bytes], filePayload.filename, {
+      type: filePayload.mimeType || 'application/pdf',
+      lastModified: Date.now()
+    });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    targetInput.files = dt.files;
+    targetInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    targetInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+
+    const visualTarget = isElementVisible(targetInput, true)
+      ? targetInput
+      : targetInput.closest('label, [class*="dropzone"], [class*="upload"], [data-automation-id]') || targetInput.parentElement;
+    if (visualTarget) {
+      markElement(visualTarget, 'filled');
+    }
+
+    return { uploaded: true, filename: filePayload.filename };
+  }
+
+  function snapshotControlValues() {
+    const map = new Map();
+    const controls = querySelectorAllDeep(document, FORM_CONTROL_SELECTOR);
+    for (const el of controls) {
+      const val = el.tagName === 'SELECT'
+        ? el.value
+        : (el.type === 'checkbox' || el.type === 'radio' ? String(el.checked) : (el.value || ''));
+      map.set(el, val);
+    }
+    return map;
+  }
+
+  function hasActiveAtsParsingIndicator(engine) {
+    const busyEls = querySelectorAllDeep(
+      document,
+      '[aria-busy="true"], [role="progressbar"], [class*="spinner"], [class*="loading"], [data-automation-id*="loading"]'
+    );
+    for (const el of busyEls) {
+      if (isElementVisible(el, true)) return true;
+    }
+    const statusEls = querySelectorAllDeep(document, '[role="status"], [aria-live], [class*="parse"], [class*="upload"]');
+    for (const el of statusEls) {
+      if (!isElementVisible(el, true)) continue;
+      const txt = getCleanNodeText(el, null).slice(0, 180);
+      if (engine.isAtsParsingText(txt)) return true;
+    }
+    return false;
+  }
+
+  async function waitForAtsParser(options) {
+    const engine = globalThis.JobAutofillEngine;
+    const opts = Object.assign(
+      { timeoutMs: 12000, settleMs: 1400, initialGraceMs: 2600, pollMs: 250 },
+      options || {}
+    );
+    const start = Date.now();
+    let baseline = snapshotControlValues();
+    let mutatedCount = 0;
+    let lastActivityAt = 0;
+    let sawActivity = false;
+
+    while (Date.now() - start < opts.timeoutMs) {
+      await sleep(opts.pollMs);
+      const now = Date.now();
+      const current = snapshotControlValues();
+      let changedThisTick = 0;
+
+      for (const [el, val] of current.entries()) {
+        if (!baseline.has(el) || baseline.get(el) !== val) {
+          changedThisTick++;
+        }
+      }
+      if (changedThisTick > 0) {
+        mutatedCount += changedThisTick;
+        baseline = current;
+        sawActivity = true;
+        lastActivityAt = now;
+      }
+
+      const busy = hasActiveAtsParsingIndicator(engine);
+      if (busy) {
+        sawActivity = true;
+        lastActivityAt = now;
+      }
+
+      if (sawActivity && !busy && now - lastActivityAt >= opts.settleMs) {
+        return { mutatedCount, waitedMs: now - start, timedOut: false, sawActivity: true };
+      }
+      if (!sawActivity && now - start >= opts.initialGraceMs) {
+        return { mutatedCount: 0, waitedMs: now - start, timedOut: false, sawActivity: false };
+      }
+    }
+
+    return { mutatedCount, waitedMs: Date.now() - start, timedOut: true, sawActivity };
+  }
+
+  function insertSnippet(text) {
+    const val = String(text || '');
+    if (!val) return { inserted: false };
+    const active = document.activeElement;
+    if (
+      active &&
+      (active.tagName === 'TEXTAREA' ||
+        (active.tagName === 'INPUT' && !['hidden', 'file', 'checkbox', 'radio', 'submit', 'button'].includes((active.type || '').toLowerCase())))
+    ) {
+      setNativeValue(active, val);
+      markElement(active, 'filled');
+      return { inserted: true };
+    }
+    return { inserted: false };
+  }
+
   window.__jobAutofillRun = runAutofill;
   window.__jobAutofillClearMarks = clearMarks;
   window.__jobAutofillShowToast = showToast;
+  window.__jobAutofillShowStatusToast = showStatusToast;
+  window.__jobAutofillPageContext = collectPageContext;
+  window.__jobAutofillUploadResume = uploadResumeFile;
+  window.__jobAutofillWaitForAts = waitForAtsParser;
+  window.__jobAutofillInsertSnippet = insertSnippet;
 })();

@@ -174,3 +174,36 @@ select {
 .btn-secondary:hover {
   border-color: #64748b;
 }
+
+.hidden {
+  display: none !important;
+}
+
+.bridge-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.snippets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.snippet-chip {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: #cbd5e1;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.snippet-chip:hover {
+  border-color: var(--accent);
+  color: #fff;
+}

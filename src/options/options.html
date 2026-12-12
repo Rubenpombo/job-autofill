@@ -295,6 +295,41 @@
       </section>
 
       <section class="card">
+        <h2>Flujo post-CV y Local Bridge (opcional)</h2>
+        <p class="muted">Permite corregir automaticamente campos que el parser del ATS rellena mal y conectar un servicio local (<code>127.0.0.1</code>) para detectar y subir tu CV automaticamente.</p>
+        <div class="grid">
+          <label class="full checkbox-row">
+            <input type="checkbox" id="correctParsedCoreFields">
+            <span>Corregir campos clave mal parseados por el ATS (apellidos, telefono, URLs, ubicacion) sin sobrescribir experiencia ni respuestas abiertas</span>
+          </label>
+          <label>URL del Local Bridge (solo 127.0.0.1 / localhost)
+            <input type="url" id="bridgeUrl" placeholder="Ej. http://127.0.0.1:48123">
+          </label>
+          <label>Token local opcional (X-Bridge-Token)
+            <input type="password" id="bridgeToken" placeholder="Opcional">
+          </label>
+          <label>Tiempo maximo de espera al parser ATS (ms)
+            <input type="number" id="atsWaitTimeoutMs" min="2000" max="30000" step="500" placeholder="12000">
+          </label>
+          <label>Tiempo de estabilizacion tras mutar campos (ms)
+            <input type="number" id="atsSettleMs" min="500" max="5000" step="100" placeholder="1400">
+          </label>
+          <label class="full checkbox-row">
+            <input type="checkbox" id="autoUploadResume">
+            <span>Detectar y subir automaticamente el CV desde el bridge antes de rellenar campos</span>
+          </label>
+          <label class="full checkbox-row">
+            <input type="checkbox" id="enableSubmittedEvent">
+            <span>Mostrar boton opcional en el popup para notificar el envio al bridge local</span>
+          </label>
+          <div class="full" style="display:flex;align-items:center;gap:10px;">
+            <button type="button" id="testBridgeBtn" class="btn-secondary">Probar conexion</button>
+            <span id="bridgeTestStatus" class="muted"></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
         <div class="section-header">
           <div>
             <h2>Reglas personalizadas (palabras clave -> respuesta)</h2>

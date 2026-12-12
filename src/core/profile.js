@@ -73,6 +73,15 @@
       nonCompeteAgreement: '', // '' | yes | no
       autoCheckPrivacyConsent: true
     },
+    automation: {
+      correctParsedCoreFields: true,
+      bridgeUrl: '',
+      bridgeToken: '',
+      autoUploadResume: true,
+      atsWaitTimeoutMs: 12000,
+      atsSettleMs: 1400,
+      enableSubmittedEvent: false
+    },
     customRules: []
   };
 

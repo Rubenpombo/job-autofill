@@ -13,6 +13,8 @@
   const exportBtn = document.getElementById('exportBtn');
   const importBtn = document.getElementById('importBtn');
   const importFile = document.getElementById('importFile');
+  const testBridgeBtn = document.getElementById('testBridgeBtn');
+  const bridgeTestStatus = document.getElementById('bridgeTestStatus');
 
   const FIELD_MAP = {
     personal: [
@@ -37,6 +39,10 @@
       'workMode', 'noticePeriod', 'salaryExpectation', 'referralSource',
       'workedBefore', 'over18', 'veteranStatus', 'disabilityStatus',
       'ethnicity', 'drivingLicense', 'nonCompeteAgreement', 'autoCheckPrivacyConsent'
+    ],
+    automation: [
+      'correctParsedCoreFields', 'bridgeUrl', 'bridgeToken',
+      'autoUploadResume', 'atsWaitTimeoutMs', 'atsSettleMs', 'enableSubmittedEvent'
     ]
   };
 
@@ -90,12 +96,19 @@
   }
 
   function collectForm() {
-    const result = { personal: {}, location: {}, career: {}, screening: {}, customRules: [] };
+    const result = { personal: {}, location: {}, career: {}, screening: {}, automation: {}, customRules: [] };
     for (const [section, keys] of Object.entries(FIELD_MAP)) {
       for (const key of keys) {
         const el = document.getElementById(key);
         if (!el) continue;
-        result[section][key] = el.type === 'checkbox' ? el.checked : el.value.trim();
+        if (el.type === 'checkbox') {
+          result[section][key] = el.checked;
+        } else if (el.type === 'number') {
+          const parsed = Number(el.value);
+          result[section][key] = Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_PROFILE[section][key];
+        } else {
+          result[section][key] = el.value.trim();
+        }
       }
     }
 
@@ -132,6 +145,26 @@
   });
 
   addRuleBtn.addEventListener('click', () => addRuleRow('', ''));
+
+  if (testBridgeBtn) {
+    testBridgeBtn.addEventListener('click', async () => {
+      const profile = collectForm();
+      await chrome.storage.local.set({ [STORAGE_KEY]: profile });
+      bridgeTestStatus.textContent = 'Probando...';
+      try {
+        const res = await chrome.runtime.sendMessage({ type: 'BRIDGE_HEALTH' });
+        if (res && res.ok) {
+          bridgeTestStatus.textContent = 'Conectado al bridge local.';
+        } else if (res && !res.configured) {
+          bridgeTestStatus.textContent = 'Introduce una URL http://127.0.0.1:<puerto> valida.';
+        } else {
+          bridgeTestStatus.textContent = 'Sin respuesta del bridge local.';
+        }
+      } catch (err) {
+        bridgeTestStatus.textContent = 'Error: ' + String(err && err.message ? err.message : err);
+      }
+    });
+  }
 
   exportBtn.addEventListener('click', () => {
     const profile = collectForm();

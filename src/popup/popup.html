@@ -18,6 +18,21 @@
     <div class="controls">
       <button id="fillBtn" class="btn-primary">Rellenar formulario</button>
 
+      <div id="bridgeSection" class="bridge-box hidden">
+        <div class="field-row">
+          <label for="cvSelect">CV detectado (Local Bridge)</label>
+          <select id="cvSelect">
+            <option value="">Auto (mejor coincidencia)</option>
+          </select>
+        </div>
+        <div id="snippetsBox" class="snippets hidden"></div>
+      </div>
+
+      <label class="toggle-row">
+        <input type="checkbox" id="correctParsedToggle" checked>
+        <span>Corregir campos clave del ATS</span>
+      </label>
+
       <label class="toggle-row">
         <input type="checkbox" id="overwriteToggle">
         <span>Sobrescribir campos ya rellenos</span>
@@ -33,6 +48,8 @@
           <option value="local_compact">6XXXXXXXX (solo digitos)</option>
         </select>
       </div>
+
+      <button id="notifySubmittedBtn" class="btn-secondary hidden">Notificar envio al bridge</button>
     </div>
 
     <div id="resultBox" class="result hidden"></div>
