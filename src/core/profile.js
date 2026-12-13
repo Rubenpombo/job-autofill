@@ -82,6 +82,8 @@
       atsSettleMs: 1400,
       enableSubmittedEvent: false
     },
+    experience: [],
+    education: [],
     customRules: []
   };
 
@@ -107,8 +109,43 @@
     return out;
   }
 
+  function normalizeExperienceEntry(item) {
+    const src = item && typeof item === 'object' ? item : {};
+    return {
+      company: String(src.company || '').trim(),
+      title: String(src.title || '').trim(),
+      location: String(src.location || '').trim(),
+      startMonth: String(src.startMonth || '').trim(),
+      startYear: String(src.startYear || '').trim(),
+      endMonth: String(src.endMonth || '').trim(),
+      endYear: String(src.endYear || '').trim(),
+      current: Boolean(src.current),
+      description: String(src.description || '').trim()
+    };
+  }
+
+  function normalizeEducationEntry(item) {
+    const src = item && typeof item === 'object' ? item : {};
+    return {
+      school: String(src.school || '').trim(),
+      degree: String(src.degree || '').trim(),
+      fieldOfStudy: String(src.fieldOfStudy || '').trim(),
+      startYear: String(src.startYear || '').trim(),
+      endYear: String(src.endYear || '').trim(),
+      gpa: String(src.gpa || '').trim()
+    };
+  }
+
   function normalizeProfile(raw) {
-    return deepMerge(DEFAULT_PROFILE, raw || {});
+    const merged = deepMerge(DEFAULT_PROFILE, raw || {});
+    merged.experience = Array.isArray(merged.experience)
+      ? merged.experience.map(normalizeExperienceEntry).filter((e) => e.company || e.title)
+      : [];
+    merged.education = Array.isArray(merged.education)
+      ? merged.education.map(normalizeEducationEntry).filter((e) => e.school || e.degree || e.fieldOfStudy)
+      : [];
+    merged.customRules = Array.isArray(merged.customRules) ? merged.customRules : [];
+    return merged;
   }
 
   const api = {

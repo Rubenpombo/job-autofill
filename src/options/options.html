@@ -295,6 +295,28 @@
       </section>
 
       <section class="card">
+        <div class="section-header">
+          <div>
+            <h2>Historial laboral (bloques repetibles)</h2>
+            <p class="muted">Se usa cuando el ATS no parsea automaticamente tu CV o deja vacios los bloques de experiencia (Workday, Greenhouse, etc.).</p>
+          </div>
+          <button type="button" id="addExpBtn" class="btn-secondary">+ Anadir experiencia</button>
+        </div>
+        <div id="experienceContainer" class="entries-list"></div>
+      </section>
+
+      <section class="card">
+        <div class="section-header">
+          <div>
+            <h2>Historial academico (bloques repetibles)</h2>
+            <p class="muted">Ordena de mas reciente a mas antigua. Se rellena en formularios con multiples entradas de educacion.</p>
+          </div>
+          <button type="button" id="addEduBtn" class="btn-secondary">+ Anadir educacion</button>
+        </div>
+        <div id="educationContainer" class="entries-list"></div>
+      </section>
+
+      <section class="card">
         <h2>Flujo post-CV y Local Bridge (opcional)</h2>
         <p class="muted">Permite corregir automaticamente campos que el parser del ATS rellena mal y conectar un servicio local (<code>127.0.0.1</code>) para detectar y subir tu CV automaticamente.</p>
         <div class="grid">

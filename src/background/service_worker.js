@@ -71,7 +71,10 @@ async function bridgeHealth(profile) {
   const base = getSafeLoopbackBaseUrl(profile && profile.automation && profile.automation.bridgeUrl);
   if (!base) return { ok: false, configured: false };
   try {
-    const resp = await fetch(`${base}/health`, { method: 'GET' });
+    const resp = await fetch(`${base}/health`, {
+      method: 'GET',
+      headers: buildBridgeHeaders(profile)
+    });
     if (!resp.ok) return { ok: false, configured: true, status: resp.status };
     const data = await resp.json();
     return Object.assign({ ok: true, configured: true }, data);

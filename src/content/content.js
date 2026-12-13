@@ -1866,11 +1866,131 @@
     return groups;
   }
 
+  function detectSectionRepeatableGroup(text, engine) {
+    const norm = engine.normalizeText(text || '');
+    if (!norm) return '';
+    if (/\b(work experience|employment history|professional experience|experience|experiencia laboral|experiencia profesional|historial laboral)\b/.test(norm)) {
+      return 'experience';
+    }
+    if (/\b(education|academic background|academic history|educacion|formacion academica|formacion|estudios)\b/.test(norm)) {
+      return 'education';
+    }
+    return '';
+  }
+
+  function findRepeatableBlockContainer(el) {
+    if (!el || typeof el.closest !== 'function') return null;
+    return (
+      el.closest('[data-automation-id*="workExperience-"], [data-automation-id*="education-"]') ||
+      el.closest('[data-repeatable-item], [class*="experience-item"], [class*="education-item"], fieldset') ||
+      null
+    );
+  }
+
+  function assignRepeatableEntryIndices(descriptors, engine) {
+    const groupBlocks = { experience: [], education: [] };
+
+    for (const item of descriptors) {
+      if (!item || !item.meta || !item.el) continue;
+      // Skip if engine already detects explicit indexed name/id/header
+      if (typeof engine.detectRepeatableContext === 'function' && engine.detectRepeatableContext(item.meta)) {
+        continue;
+      }
+      const group = detectSectionRepeatableGroup(
+        [item.meta.sectionHeader, item.meta.groupLabel].filter(Boolean).join(' '),
+        engine
+      );
+      if (!group) continue;
+
+      const block = findRepeatableBlockContainer(item.el);
+      if (!block) continue;
+
+      const list = groupBlocks[group];
+      let idx = list.indexOf(block);
+      if (idx === -1) {
+        idx = list.length;
+        list.push(block);
+      }
+      item.meta.entryGroup = group;
+      item.meta.entryIndex = idx;
+    }
+  }
+
+  function isSafeAddEntryButton(btn, group, engine) {
+    if (!btn || !isElementVisible(btn, true)) return false;
+    const tag = (btn.tagName || '').toLowerCase();
+    if (tag !== 'button' && btn.getAttribute('role') !== 'button') return false;
+    const type = (btn.getAttribute('type') || '').toLowerCase();
+    if (type === 'submit') return false;
+
+    const autoId = engine.normalizeText(btn.getAttribute('data-automation-id') || '');
+    const txt = engine.normalizeText(
+      [getCleanNodeText(btn, null), btn.getAttribute('aria-label') || ''].join(' ')
+    );
+    if (!txt && !autoId) return false;
+
+    // Hard negative guards: never click submit/next/remove buttons
+    if (/\b(submit|apply|next|continue|save|finish|send|delete|remove|cancel|back|enviar|aplicar|siguiente|continuar|guardar|eliminar|borrar|cancelar|atras)\b/.test(txt)) {
+      return false;
+    }
+
+    const isGenericAdd = autoId === 'add' || autoId === 'add-button' || /^(add|add another|anadir|agregar|\+\s*add|\+\s*anadir)$/.test(txt);
+    if (group === 'experience') {
+      return isGenericAdd || /\b(add|anadir|agregar)\b.*\b(experience|work|employment|job|position|role|experiencia|empleo|puesto)\b/.test(txt);
+    }
+    if (group === 'education') {
+      return isGenericAdd || /\b(add|anadir|agregar)\b.*\b(education|school|degree|university|educacion|formacion|estudios|titulo)\b/.test(txt);
+    }
+    return false;
+  }
+
+  async function expandRepeatableSectionsIfNeeded(profile, engine) {
+    const groups = [
+      { key: 'experience', desired: Array.isArray(profile.experience) ? profile.experience.length : 0 },
+      { key: 'education', desired: Array.isArray(profile.education) ? profile.education.length : 0 }
+    ];
+
+    for (const g of groups) {
+      if (g.desired <= 0) continue;
+      const sections = querySelectorAllDeep(
+        document,
+        'section, fieldset, [role="region"], [data-automation-id*="Section"], [data-automation-id*="section"], [class*="section"]'
+      );
+      for (const sec of sections) {
+        if (!isElementVisible(sec, true)) continue;
+        const headerEl = sec.querySelector('h1, h2, h3, h4, legend, [data-automation-id*="Header"]');
+        const headerTxt = headerEl ? getCleanNodeText(headerEl, null) : (sec.getAttribute('aria-label') || '');
+        if (detectSectionRepeatableGroup(headerTxt, engine) !== g.key) continue;
+
+        const existingBlocks = new Set();
+        const inputs = querySelectorAllDeep(sec, FORM_CONTROL_SELECTOR).filter((el) => isControlAvailable(el));
+        for (const inp of inputs) {
+          const blk = findRepeatableBlockContainer(inp);
+          if (blk && sec.contains(blk)) existingBlocks.add(blk);
+        }
+
+        // Only expand if we have fewer blocks than profile entries (cap at 5 clicks)
+        const needed = Math.min(5, g.desired - existingBlocks.size);
+        if (needed <= 0) break;
+
+        for (let k = 0; k < needed; k++) {
+          const btns = querySelectorAllDeep(sec, 'button, [role="button"]');
+          const addBtn = btns.find((b) => isSafeAddEntryButton(b, g.key, engine));
+          if (!addBtn) break;
+          clickLikeUser(addBtn);
+          await sleep(250);
+        }
+        break;
+      }
+    }
+  }
+
   async function runAutofill(profile, options) {
     const engine = globalThis.JobAutofillEngine;
     const opts = Object.assign({ overwrite: false, phoneFormatOverride: '' }, options || {});
 
     clearMarks();
+    await expandRepeatableSectionsIfNeeded(profile, engine);
 
     // Collect candidate form elements (including open Shadow DOM and styled hidden radios/checkboxes)
     const rawInputs = querySelectorAllDeep(document, FORM_CONTROL_SELECTOR)
@@ -2037,6 +2157,8 @@
         item.meta.hasAdjacentCountryCode = hasAdjacentPhoneCountryCode(item.el);
       }
     }
+
+    assignRepeatableEntryIndices(descriptors, engine);
 
     const classifications = engine.resolveFormClassifications(descriptors.map((d) => d.meta), profile);
     for (let i = 0; i < descriptors.length; i++) {

@@ -1227,7 +1227,23 @@
   }
 
   function resolveFormClassifications(fields, profile) {
-    const raw = fields.map((f) => classifyFieldRaw(f));
+    const expList = Array.isArray(profile && profile.experience) ? profile.experience : [];
+    const eduList = Array.isArray(profile && profile.education) ? profile.education : [];
+
+    const raw = fields.map((f) => {
+      const repCtx = detectRepeatableContext(f);
+      if (repCtx) {
+        if (repCtx.group === 'experience' && expList[repCtx.index]) {
+          const repKind = classifyRepeatableField(f, repCtx);
+          if (repKind) return repKind;
+        }
+        if (repCtx.group === 'education' && eduList[repCtx.index]) {
+          const repKind = classifyRepeatableField(f, repCtx);
+          if (repKind) return repKind;
+        }
+      }
+      return classifyFieldRaw(f);
+    });
 
     const hasLastName = raw.includes('lastName');
     const hasFirstSurname = raw.includes('firstSurname');
@@ -2348,6 +2364,11 @@
   }
 
   function resolveFieldValue(kind, profile, field, options) {
+    if (kind && (kind.startsWith('exp') || kind.startsWith('edu'))) {
+      const repVal = resolveRepeatableFieldValue(kind, profile, field, options);
+      if (repVal !== null) return repVal;
+    }
+
     const p = profile.personal || {};
     const l = profile.location || {};
     const c = profile.career || {};
@@ -2935,6 +2956,239 @@
       /\b(resume|cv|curriculum|curriculo|file|archivo|document|documento|profile|perfil|application|solicitud)\b/.test(norm);
   }
 
+  const MONTH_NAMES_EN = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'
+  ];
+  const MONTH_NAMES_ES = [
+    'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+    'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
+  ];
+
+  function parseMonthNumber(raw) {
+    const norm = normalizeText(raw || '');
+    if (!norm) return null;
+    const num = parseInt(norm, 10);
+    if (Number.isFinite(num) && num >= 1 && num <= 12) return num;
+    for (let i = 0; i < 12; i++) {
+      const en = normalizeText(MONTH_NAMES_EN[i]);
+      const es = normalizeText(MONTH_NAMES_ES[i]);
+      if (norm === en || norm === es || norm === en.slice(0, 3) || norm === es.slice(0, 3)) {
+        return i + 1;
+      }
+    }
+    return null;
+  }
+
+  function buildMonthCandidates(monthRaw, lang) {
+    const num = parseMonthNumber(monthRaw);
+    if (!num) return monthRaw ? [String(monthRaw)] : [];
+    const pad = String(num).padStart(2, '0');
+    const en = MONTH_NAMES_EN[num - 1];
+    const es = MONTH_NAMES_ES[num - 1];
+    const primary = lang === 'es' ? [es, es.slice(0, 3), en, en.slice(0, 3)] : [en, en.slice(0, 3), es, es.slice(0, 3)];
+    return Array.from(new Set([...primary, pad, String(num)]));
+  }
+
+  function formatRepeatableDate(monthRaw, yearRaw, field) {
+    const year = String(yearRaw || '').trim();
+    if (!year) return '';
+    const mNum = parseMonthNumber(monthRaw);
+    const pad = mNum ? String(mNum).padStart(2, '0') : '01';
+    const type = ((field && field.type) || '').toLowerCase();
+    if (type === 'month') return `${year}-${pad}`;
+    if (type === 'date') return `${year}-${pad}-01`;
+    const ph = normalizeText((field && field.placeholder) || '');
+    if (ph.includes('yyyy') && ph.includes('mm') && ph.indexOf('yyyy') < ph.indexOf('mm')) {
+      return `${year}-${pad}`;
+    }
+    return mNum ? `${pad}/${year}` : year;
+  }
+
+  function detectRepeatableContext(field) {
+    if (!field) return null;
+    if (
+      (field.entryGroup === 'experience' || field.entryGroup === 'education') &&
+      Number.isInteger(field.entryIndex) &&
+      field.entryIndex >= 0
+    ) {
+      return { group: field.entryGroup, index: field.entryIndex };
+    }
+
+    const techStr = [field.name, field.id, field.dataAutomationId].filter(Boolean).join(' ');
+    const techExp = techStr.match(/(?:work[\s_-]*experience|experience|employment|employer|job[\s_-]*history)[\s._\-\[]*(\d+)/i);
+    if (techExp) {
+      return { group: 'experience', index: Math.max(0, parseInt(techExp[1], 10)) };
+    }
+    const techEdu = techStr.match(/(?:education|academic|school|university|degree)[\s._\-\[]*(\d+)/i);
+    if (techEdu) {
+      return { group: 'education', index: Math.max(0, parseInt(techEdu[1], 10)) };
+    }
+
+    const headerStr = normalizeText([field.sectionHeader, field.groupLabel].filter(Boolean).join(' '));
+    const hdrExp = headerStr.match(/\b(?:work experience|experience|employment|experiencia laboral|experiencia profesional|experiencia)\s*(?:#|n\.?|no\.?)?\s*(\d+)\b/);
+    if (hdrExp) {
+      return { group: 'experience', index: Math.max(0, parseInt(hdrExp[1], 10) - 1) };
+    }
+    const hdrEdu = headerStr.match(/\b(?:education|academic|educacion|formacion academica|formacion|estudios)\s*(?:#|n\.?|no\.?)?\s*(\d+)\b/);
+    if (hdrEdu) {
+      return { group: 'education', index: Math.max(0, parseInt(hdrEdu[1], 10) - 1) };
+    }
+
+    return null;
+  }
+
+  function classifyRepeatableField(field, context) {
+    if (!field || !context) return null;
+    const blob = normalizeText(
+      [field.label, field.ariaLabel, field.placeholder, field.name, field.id, field.dataAutomationId]
+        .filter(Boolean)
+        .join(' ')
+    );
+    const type = (field.type || '').toLowerCase();
+    const tag = (field.tagName || '').toLowerCase();
+
+    if (context.group === 'experience') {
+      if (
+        type === 'checkbox' &&
+        /\b(currently work|current role|current job|present|still work|trabajo actual|actualmente|sigo trabajando|en curso)\b/.test(blob)
+      ) {
+        return 'expCurrent';
+      }
+      if (/\b(job title|role title|position title|position|role|puesto|cargo|titulo del puesto)\b/.test(blob) && !/\b(description|descripcion)\b/.test(blob)) {
+        return 'expJobTitle';
+      }
+      if (/\b(company|employer|organization|organisation|empresa|empleador|compania|organizacion)\b/.test(blob)) {
+        return 'expCompany';
+      }
+      if (/\b(location|city|ubicacion|ciudad|localidad)\b/.test(blob)) {
+        return 'expLocation';
+      }
+      if (/\b(description|responsibilities|summary|achievements|role description|descripcion|funciones|responsabilidades|logros)\b/.test(blob) || tag === 'textarea') {
+        return 'expDescription';
+      }
+      const isStart = /\b(start|from|begin|inicio|desde|comienzo)\b/.test(blob);
+      const isEnd = /\b(end|to|until|fin|hasta|termino|final)\b/.test(blob);
+      const isMonth = /\b(month|mes)\b/.test(blob);
+      const isYear = /\b(year|ano|anio)\b/.test(blob);
+      if (isStart) {
+        if (isMonth) return 'expStartMonth';
+        if (isYear) return 'expStartYear';
+        return 'expStartDate';
+      }
+      if (isEnd) {
+        if (isMonth) return 'expEndMonth';
+        if (isYear) return 'expEndYear';
+        return 'expEndDate';
+      }
+      return null;
+    }
+
+    if (context.group === 'education') {
+      if (/\b(school|university|institution|college|universidad|centro|institucion|escuela)\b/.test(blob)) {
+        return 'eduSchool';
+      }
+      if (/\b(field of study|major|discipline|specialization|specialisation|area of study|campo de estudio|especialidad|rama|carrera)\b/.test(blob)) {
+        return 'eduFieldOfStudy';
+      }
+      if (/\b(degree|qualification|diploma|titulacion|titulo|grado|nivel educativo)\b/.test(blob)) {
+        return 'eduDegree';
+      }
+      if (/\b(gpa|grade|average|nota media|calificacion|promedio)\b/.test(blob)) {
+        return 'eduGpa';
+      }
+      if (/\b(start|from|begin|inicio|desde)\b/.test(blob)) {
+        return 'eduStartYear';
+      }
+      if (/\b(end|to|graduat|finish|fin|hasta|graduacion|final)\b/.test(blob)) {
+        return 'eduEndYear';
+      }
+      return null;
+    }
+
+    return null;
+  }
+
+  function resolveRepeatableFieldValue(kind, profile, field, _options) {
+    const ctx = detectRepeatableContext(field);
+    if (!ctx) return null;
+    const blob = buildSearchBlob(field);
+    const lang = detectLanguage(blob);
+
+    if (ctx.group === 'experience') {
+      const list = Array.isArray(profile && profile.experience) ? profile.experience : [];
+      const entry = list[ctx.index];
+      if (!entry) return null;
+      switch (kind) {
+        case 'expJobTitle':
+          return entry.title ? { kind, value: entry.title } : null;
+        case 'expCompany':
+          return entry.company ? { kind, value: entry.company } : null;
+        case 'expLocation':
+          return entry.location ? { kind, value: entry.location } : null;
+        case 'expCurrent':
+          return { kind, checked: Boolean(entry.current), value: entry.current ? (lang === 'es' ? 'Sí' : 'Yes') : 'No' };
+        case 'expStartMonth': {
+          const cands = buildMonthCandidates(entry.startMonth, lang);
+          return cands.length ? { kind, value: cands[0], optionCandidates: cands } : null;
+        }
+        case 'expStartYear':
+          return entry.startYear ? { kind, value: entry.startYear, optionCandidates: [entry.startYear] } : null;
+        case 'expStartDate': {
+          const formatted = formatRepeatableDate(entry.startMonth, entry.startYear, field);
+          return formatted ? { kind, value: formatted } : null;
+        }
+        case 'expEndMonth': {
+          if (entry.current) return null;
+          const cands = buildMonthCandidates(entry.endMonth, lang);
+          return cands.length ? { kind, value: cands[0], optionCandidates: cands } : null;
+        }
+        case 'expEndYear':
+          if (entry.current) return null;
+          return entry.endYear ? { kind, value: entry.endYear, optionCandidates: [entry.endYear] } : null;
+        case 'expEndDate': {
+          if (entry.current) return null;
+          const formatted = formatRepeatableDate(entry.endMonth, entry.endYear, field);
+          return formatted ? { kind, value: formatted } : null;
+        }
+        case 'expDescription':
+          return entry.description ? { kind, value: entry.description } : null;
+        default:
+          return null;
+      }
+    }
+
+    if (ctx.group === 'education') {
+      const list = Array.isArray(profile && profile.education) ? profile.education : [];
+      const entry = list[ctx.index];
+      if (!entry) return null;
+      switch (kind) {
+        case 'eduSchool':
+          return entry.school
+            ? { kind, value: entry.school, optionCandidates: getOptionSynonyms('university', entry.school, lang) }
+            : null;
+        case 'eduDegree':
+          return entry.degree
+            ? { kind, value: entry.degree, optionCandidates: getOptionSynonyms('highestDegree', entry.degree, lang) }
+            : null;
+        case 'eduFieldOfStudy':
+          return entry.fieldOfStudy
+            ? { kind, value: entry.fieldOfStudy, optionCandidates: getOptionSynonyms('fieldOfStudy', entry.fieldOfStudy, lang) }
+            : null;
+        case 'eduStartYear':
+          return entry.startYear ? { kind, value: entry.startYear, optionCandidates: [entry.startYear] } : null;
+        case 'eduEndYear':
+          return entry.endYear ? { kind, value: entry.endYear, optionCandidates: [entry.endYear] } : null;
+        case 'eduGpa':
+          return entry.gpa ? { kind, value: entry.gpa } : null;
+        default:
+          return null;
+      }
+    }
+
+    return null;
+  }
+
   const api = {
     normalizeText,
     detectLanguage,
@@ -2942,6 +3196,9 @@
     formatPhone,
     classifyFieldRaw,
     classifyFileInput,
+    detectRepeatableContext,
+    classifyRepeatableField,
+    resolveRepeatableFieldValue,
     isAtsParsingText,
     shouldCorrectParsedValue,
     CORE_CORRECTION_KINDS,

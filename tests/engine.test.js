@@ -2058,3 +2058,107 @@ test('Bilingual resume file input classification, ATS parsing indicators, and po
   assert.equal(clean.automation.enableSubmittedEvent, false);
   assert.equal(clean.automation.correctParsedCoreFields, true);
 });
+
+test('Repeatable experience[] and education[] classification and resolution (EN/ES)', () => {
+  const repProfile = normalizeProfile({
+    experience: [
+      {
+        title: 'AI Engineer',
+        company: 'Acme Analytics',
+        location: 'Madrid, Spain',
+        startMonth: '09',
+        startYear: '2025',
+        endMonth: '',
+        endYear: '',
+        current: true,
+        description: 'Built internal ML pipelines.'
+      },
+      {
+        title: 'Data Science Intern',
+        company: 'Globex Labs',
+        location: 'Remote',
+        startMonth: '06',
+        startYear: '2024',
+        endMonth: '12',
+        endYear: '2024',
+        current: false,
+        description: 'Evaluated retrieval benchmarks.'
+      }
+    ],
+    education: [
+      {
+        school: 'Polytechnic University of Madrid (UPM)',
+        degree: 'masters',
+        fieldOfStudy: 'Artificial Intelligence',
+        startYear: '2024',
+        endYear: '2026',
+        gpa: '8.9/10'
+      },
+      {
+        school: 'University of Example',
+        degree: 'bachelors',
+        fieldOfStudy: 'Computer Science',
+        startYear: '2020',
+        endYear: '2024',
+        gpa: '8.4/10'
+      }
+    ]
+  });
+
+  // 1. Indexed Workday/Greenhouse-style experience fields (EN)
+  const expFields = [
+    { tagName: 'input', type: 'text', name: 'workExperience[0].jobTitle', label: 'Job Title' },
+    { tagName: 'input', type: 'text', name: 'workExperience[0].company', label: 'Company' },
+    { tagName: 'input', type: 'checkbox', name: 'workExperience[0].current', label: 'I currently work here' },
+    { tagName: 'input', type: 'text', name: 'workExperience[0].endDate', label: 'To' },
+    { tagName: 'input', type: 'text', name: 'workExperience[1].jobTitle', label: 'Job Title' },
+    { tagName: 'select', name: 'workExperience[1].startMonth', label: 'Start Month' },
+    { tagName: 'textarea', name: 'workExperience[1].description', label: 'Role Description' }
+  ];
+  const expKinds = engine.resolveFormClassifications(expFields, repProfile);
+  assert.deepEqual(expKinds, [
+    'expJobTitle',
+    'expCompany',
+    'expCurrent',
+    'expEndDate',
+    'expJobTitle',
+    'expStartMonth',
+    'expDescription'
+  ]);
+  assert.equal(engine.resolveFieldValue('expJobTitle', repProfile, expFields[0]).value, 'AI Engineer');
+  assert.equal(engine.resolveFieldValue('expCompany', repProfile, expFields[1]).value, 'Acme Analytics');
+  assert.equal(engine.resolveFieldValue('expCurrent', repProfile, expFields[2]).checked, true);
+  // Current job must NOT fill end date
+  assert.equal(engine.resolveFieldValue('expEndDate', repProfile, expFields[3]), null);
+  assert.equal(engine.resolveFieldValue('expJobTitle', repProfile, expFields[4]).value, 'Data Science Intern');
+  const startMonthRes = engine.resolveFieldValue('expStartMonth', repProfile, expFields[5]);
+  assert.equal(startMonthRes.value, 'June');
+  assert.ok(startMonthRes.optionCandidates.includes('06'));
+  assert.equal(engine.resolveFieldValue('expDescription', repProfile, expFields[6]).value, 'Evaluated retrieval benchmarks.');
+
+  // 2. Spanish numbered section headers for Education
+  const eduFieldsEs = [
+    { tagName: 'input', type: 'text', sectionHeader: 'Formación académica 1', label: 'Universidad' },
+    { tagName: 'select', sectionHeader: 'Formación académica 1', label: 'Titulación' },
+    { tagName: 'input', type: 'text', sectionHeader: 'Formación académica 2', label: 'Centro / Universidad' },
+    { tagName: 'input', type: 'text', sectionHeader: 'Formación académica 2', label: 'Año de graduación' }
+  ];
+  const eduKindsEs = engine.resolveFormClassifications(eduFieldsEs, repProfile);
+  assert.deepEqual(eduKindsEs, ['eduSchool', 'eduDegree', 'eduSchool', 'eduEndYear']);
+  assert.equal(engine.resolveFieldValue('eduSchool', repProfile, eduFieldsEs[0]).value, 'Polytechnic University of Madrid (UPM)');
+  assert.equal(engine.resolveFieldValue('eduSchool', repProfile, eduFieldsEs[2]).value, 'University of Example');
+  assert.equal(engine.resolveFieldValue('eduEndYear', repProfile, eduFieldsEs[3]).value, '2024');
+
+  // 3. Negative guard: open motivation textarea outside experience block must NOT classify as expDescription
+  const nonExpFields = [
+    { tagName: 'textarea', label: 'Why do you want to join our company?' },
+    { tagName: 'textarea', label: '¿Por qué quieres trabajar con nosotros?' }
+  ];
+  const nonExpKinds = engine.resolveFormClassifications(nonExpFields, repProfile);
+  assert.ok(!nonExpKinds.includes('expDescription'));
+
+  // 4. Empty defaults in DEFAULT_PROFILE
+  const clean = normalizeProfile({});
+  assert.deepEqual(clean.experience, []);
+  assert.deepEqual(clean.education, []);
+});

@@ -7,7 +7,7 @@ Extension Manifest V3 para Chrome y Brave que rellena formularios de empleo en e
 - Detecta campos en ingles y espanol por `label`, `aria-label`, `placeholder`, `name`, `id`, `autocomplete` y `data-automation-id` (Workday, Greenhouse, Lever, Ashby y similares), incluyendo iframes y shadow DOM.
 - Adapta nombre y apellidos al formato del formulario (`Full Name`, `First Name + Last Name`, o `Nombre + Primer apellido + Segundo apellido`, dejando `Middle Name` vacio si no tienes).
 - Formatea el telefono segun tenga selector de prefijo al lado, `maxlength` o `pattern`, con selector manual de formato en el popup.
-- Rellena desplegables nativos, selectores ARIA personalizados, radios, checkboxes, bloques de idiomas y preguntas habituales de screening o EEO.
+- Rellena desplegables nativos, selectores ARIA personalizados, radios, checkboxes, bloques de idiomas, bloques repetibles de historial laboral/academico y preguntas habituales de screening o EEO.
 - Permite definir reglas propias (`palabra1|palabra2 -> respuesta`) y exportar o importar tu perfil en JSON.
 - Incluye modo de correccion post-ATS para arreglar campos clave mal parseados tras subir el CV (dos apellidos, telefono, URLs, ubicacion) sin sobrescribir experiencia ni respuestas abiertas.
 - Soporta un **Local Bridge opcional** (solo `127.0.0.1` / `localhost`, desactivado por defecto) para detectar y subir automaticamente tu CV local, esperar al parser interno del ATS, cargar snippets de respuestas y emitir eventos locales.
