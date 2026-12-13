@@ -2,53 +2,61 @@
   <img src="docs/logo.png" alt="Job Autofill Local logo" width="128" height="128">
 </p>
 
-<h1 align="center">Job Autofill Local (ES/EN)</h1>
+<h1 align="center">Job Autofill Local (EN/ES)</h1>
 
 <p align="center">
-  Rellena formularios de empleo en un clic, 100% en local y sin IA externa.<br>
+  Fill job applications in one click, 100% locally with no external AI.<br>
   <img alt="Manifest V3" src="https://img.shields.io/badge/Manifest-V3-2563eb">
   <img alt="Chrome | Brave" src="https://img.shields.io/badge/Chrome%20%7C%20Brave-supported-16a34a">
-  <img alt="ES | EN" src="https://img.shields.io/badge/idiomas-ES%20%7C%20EN-334155">
+  <img alt="EN | ES" src="https://img.shields.io/badge/languages-EN%20%7C%20ES-334155">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-0f172a"></a>
 </p>
 
-Extension Manifest V3 para Chrome y Brave que rellena formularios de empleo en espanol e ingles de forma local y determinista. No usa IA externa ni envia datos fuera del navegador; tu perfil se guarda unicamente en `chrome.storage.local`.
-
-## Por que usarla
-
 <p align="center">
-  <img src="docs/use-case.png" alt="Caso de uso tipico: en lugar de escribir los mismos datos en cada portal de empleo, pulsas Alt+Shift+F y la extension rellena el formulario en local, marcando en verde lo completado y en ambar lo que debes revisar antes de enviar" width="860">
+  <strong>English</strong> | <a href="README.es.md">Espanol</a>
 </p>
 
-Cada portal de empleo (Workday, Greenhouse, Lever, Ashby...) pide los mismos datos con formatos distintos: nombre, email, telefono, CV, idiomas, experiencia y preguntas de screening. En vez de reescribirlos en cada candidatura:
+Manifest V3 extension for Chrome and Brave that fills job applications in English and Spanish locally and deterministically. It uses no external AI and sends nothing outside your browser; your profile and stored CV live only in `chrome.storage.local`.
 
-1. Guardas tu perfil y tu CV una sola vez, solo en tu navegador.
-2. En la oferta, pulsas `Alt+Shift+F` (o **"Rellenar formulario"** en el popup).
-3. La extension adjunta el CV y rellena los campos: en **verde** lo completado y en **ambar** los obligatorios que tienes que revisar.
-4. Revisas y pulsas **Enviar** tu mismo; la extension nunca envia la candidatura.
+## Why use it
 
-## Que hace
+<p align="center">
+  <img src="docs/use-case.png" alt="Typical use case: instead of typing the same details into every job portal, press Alt+Shift+F and the extension fills the form locally, marking completed fields in green and required gaps in amber" width="860">
+</p>
 
-- Detecta campos en ingles y espanol por `label`, `aria-label`, `placeholder`, `name`, `id`, `autocomplete` y `data-automation-id` (Workday, Greenhouse, Lever, Ashby y similares), incluyendo iframes y shadow DOM.
-- Adapta nombre y apellidos al formato del formulario (`Full Name`, `First Name + Last Name`, o `Nombre + Primer apellido + Segundo apellido`, dejando `Middle Name` vacio si no tienes).
-- Formatea el telefono segun tenga selector de prefijo al lado, `maxlength` o `pattern`, con selector manual de formato en el popup.
-- Rellena desplegables nativos, selectores ARIA personalizados, radios, checkboxes, bloques de idiomas, bloques repetibles de historial laboral/academico y preguntas habituales de screening o EEO.
-- Permite definir reglas propias (`palabra1|palabra2 -> respuesta`) y exportar o importar tu perfil en JSON.
-- **CV estandar integrado con analisis ATS 100% local**: sube tu CV una sola vez (PDF, DOCX o TXT) en las opciones de la extension. Se guarda en `chrome.storage.local` para adjuntarlo automaticamente en cada oferta y rellena los campos seguros de tu perfil (nombre, email, telefono, enlaces, ubicacion, idiomas, educacion y experiencia) sin tocar preguntas sensibles.
-- Incluye modo de correccion post-ATS para arreglar campos clave mal parseados tras subir el CV (dos apellidos, telefono, URLs, ubicacion) sin sobrescribir experiencia ni respuestas abiertas.
-- Opcionalmente (seccion Avanzado), soporta un **Local Bridge** (`127.0.0.1` / `localhost`, desactivado por defecto) para flujos avanzados con multiples CVs locales por empresa/rol o snippets de respuestas.
-- Ignora campos de contrasena, CAPTCHAs y casillas de newsletter/marketing. Nunca pulsa el boton de envio y marca en verde lo rellenado y en ambar los campos obligatorios que falten.
+You drop your PDF into Workday or Greenhouse expecting it to autofill the form. Five seconds later, you are fixing your own name. Your second surname vanished or landed in the middle-name box, the phone field dropped your country prefix or hit a nine-digit limit, LinkedIn lost `https://`, and your work history came back blank.
 
-## Instalacion y uso
+Then you scroll down to everything your CV never included. You still have to answer right-to-work checks, visa sponsorship, notice period, whether you worked there before, US EEO disclosures, five separate dropdowns for one language, and custom React widgets that browser autofill leaves blank. Ten applications in, you have spent the evening fixing parser mistakes and clicking the same boxes.
 
-1. Descarga o clona este repositorio.
-2. Abre `chrome://extensions` o `brave://extensions` y activa el Modo de desarrollador.
-3. Pulsa "Cargar descomprimida" y selecciona la carpeta del proyecto.
-4. Haz clic en el icono de la extension, abre **"Configurar perfil"** y sube tu **CV estandar (PDF, DOCX o TXT)** en la tarjeta superior. La extension lo guardara localmente y rellenara automaticamente los campos seguros de tu perfil.
-5. Revisa los datos extraidos, completa las preguntas restantes (autorizacion de trabajo, visado, preferencias, etc.) y pulsa **"Guardar perfil"**.
-6. En cualquier oferta de empleo, pulsa `Alt+Shift+F` (o abre el popup y haz clic en **"Rellenar formulario"**). La extension adjuntara automaticamente tu CV guardado, esperara al parser del ATS del portal, corregira los campos mal parseados y completara el resto.
+`Job Autofill Local` handles the whole form inside your browser, without external AI or cloud servers:
 
-Si prefieres adjuntar otro CV manualmente en una candidatura concreta, selecciona "No subir CV en esta ejecucion" en el popup (o sube tu archivo primero y luego lanza `Alt+Shift+F`). Si el portal autocompleto mal algun dato, marca "Sobrescribir campos ya rellenos" en el popup y vuelve a ejecutarlo.
+1. Save your profile and standard CV once in `chrome.storage.local`.
+2. Open a job posting and press `Alt+Shift+F` (or click **Rellenar formulario** in the popup).
+3. The extension uploads your CV, waits for the ATS parser to settle, fixes mangled core fields without wiping work descriptions, and fills the remaining screening, EEO, language, and repeatable blocks.
+4. Fields it completed turn **green**; required ones you still need to check turn **amber**. You review the rest and press **Submit** yourself.
+
+## What it does
+
+- Detects fields in English and Spanish by `label`, `aria-label`, `placeholder`, `name`, `id`, `autocomplete`, and `data-automation-id` (Workday, Greenhouse, Lever, Ashby, and similar portals), including inside iframes and open shadow DOM.
+- Adapts name and surname layout to the form (`Full Name`, `First Name + Last Name`, or `Nombre + Primer apellido + Segundo apellido`, leaving `Middle Name` blank if you do not have one).
+- Formats phone numbers based on adjacent country-code selectors, `maxlength`, or `pattern`, with a manual format override in the popup.
+- Fills native dropdowns, custom ARIA selects, radios, checkboxes, language proficiency blocks, repeatable work and education sections, and common screening or EEO questions.
+- Supports custom keyword rules (`keyword1|keyword2 -> answer`) and JSON profile export/import.
+- **Built-in standard CV with 100% local parsing**: upload your resume once (PDF, DOCX, or TXT) in the extension options. It stays in `chrome.storage.local` to auto-attach on applications and pre-fill safe profile fields (name, email, phone, links, location, languages, education, and experience) without touching sensitive screening questions.
+- Includes post-ATS correction to repair misparsed core fields after CV upload (two surnames, phone, URLs, location) without overwriting work history descriptions or open-ended answers.
+- Optionally (Advanced section), supports a **Local Bridge** (`127.0.0.1` / `localhost`, disabled by default) for matching multiple local CVs by company/role or inserting saved answer snippets.
+- Skips password inputs, CAPTCHAs, and newsletter/marketing checkboxes. Never clicks submit, and highlights filled fields in green and missing required fields in amber.
+
+## Installation and usage
+
+1. Download or clone this repository.
+2. Open `chrome://extensions` or `brave://extensions` and enable **Developer mode**.
+3. Click **Load unpacked** and select the project folder.
+4. Click the extension icon, open **Configurar perfil** (the extension UI is currently in Spanish), and upload your standard CV (PDF, DOCX, or TXT) in the top card. The extension stores it locally and fills the safe profile fields automatically.
+5. Review the extracted details, fill in the remaining questions (work authorization, visa sponsorship, preferences, etc.), and click **Guardar perfil**.
+6. On any job posting, press `Alt+Shift+F` (or open the popup and click **Rellenar formulario**). The extension attaches your stored CV, waits for the portal's ATS parser, corrects misparsed core fields, and fills the rest.
+
+To attach a different CV on a specific application, choose **No subir CV en esta ejecucion** in the popup (or upload your file manually first and then run `Alt+Shift+F`). If the portal autofilled something incorrectly, check **Sobrescribir campos ya rellenos** in the popup and run it again.
 
 ## Tests
 
@@ -56,12 +64,12 @@ Si prefieres adjuntar otro CV manualmente en una candidatura concreta, seleccion
 node --test tests/engine.test.js
 ```
 
-Tambien puedes abrir `tests/playground.html` en el navegador para probar distintos controles en local (para archivos `file://`, activa "Permitir acceso a URL de archivo" en los detalles de la extension).
+You can also open `tests/playground.html` in your browser to test form controls locally (for `file://` URLs, enable **Allow access to file URLs** in the extension details).
 
-## Licencia
+## License
 
 [MIT](LICENSE)
 
 ---
 
-**Aviso:** esta extension solo ayuda a rellenar formularios con los datos que has guardado en tu perfil local, pero un humano debe revisar siempre todos los campos antes de enviar cualquier candidatura. Presta especial atencion y verifica manualmente las preguntas sobre visado, patrocinio y legalidad para trabajar en el pais de la oferta.
+**Disclaimer:** this extension only helps fill forms using the data saved in your local profile; a human must always review every field before submitting any application. Pay special attention to and manually verify questions about visa sponsorship, work authorization, and legal right to work in the job's country.
