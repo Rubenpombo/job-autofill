@@ -21,7 +21,7 @@ Manifest V3 extension for Chrome and Brave that fills job applications in Englis
 ## Why use it
 
 <p align="center">
-  <img src="docs/use-case.png" alt="Before and after using Job Autofill Local: ATS auto-parse loses your second surname, cuts off the phone prefix, leaves work history empty, and skips visa or language dropdowns; pressing Alt+Shift+F repairs and fills fields locally in green and highlights review items in amber" width="860">
+  <img src="docs/use-case.png" alt="Before and after using Job Autofill Local on the exact same form: ATS auto-parse puts the first surname in Middle Name, duplicates the phone prefix inside a 9-digit box, and leaves work history, visa, languages, and salary blank; pressing Alt+Shift+F repairs and fills fields locally in green and highlights missing required items in amber" width="860">
 </p>
 
 You drop your PDF into Workday or Greenhouse expecting it to autofill the form. Five seconds later, you are fixing your own name. Your second surname vanished or landed in the middle-name box, the phone field dropped your country prefix or hit a nine-digit limit, LinkedIn lost `https://`, and your work history came back blank.
