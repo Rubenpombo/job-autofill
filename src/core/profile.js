@@ -73,7 +73,7 @@
       ethnicity: 'prefer_not_to_say', // '' | hispanic_latino | white | prefer_not_to_say
       drivingLicense: '', // '' | yes | no
       nonCompeteAgreement: '', // '' | yes | no
-      autoCheckPrivacyConsent: true
+      autoCheckPrivacyConsent: false
     },
     automation: {
       correctParsedCoreFields: true,

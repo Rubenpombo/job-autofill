@@ -668,6 +668,20 @@
         if (!prevControlBeforeFirst) return true;
         return Boolean(prevControlBeforeFirst.compareDocumentPosition(cand) & Node.DOCUMENT_POSITION_FOLLOWING);
       };
+      const belongsToOtherOption = (cand) => {
+        if (!cand || cand.nodeType !== 1) return false;
+        const ownerLbl = cand.closest ? cand.closest('label') : null;
+        if (ownerLbl && !isOptionRelated(ownerLbl)) {
+          if (hasFormControls(ownerLbl)) return true;
+          const forId = ownerLbl.getAttribute('for');
+          if (forId && findElementById(forId, ownerLbl)) return true;
+        }
+        if (prevControlBeforeFirst) {
+          const prevLi = prevControlBeforeFirst.closest ? prevControlBeforeFirst.closest('li') : null;
+          if (prevLi && prevLi.contains(cand) && !prevLi.contains(first)) return true;
+        }
+        return false;
+      };
 
       const primaryCands = Array.from(
         container.querySelectorAll(
@@ -676,7 +690,7 @@
       );
       if (preferNearestBeforeFirst) primaryCands.reverse();
       for (const cand of primaryCands) {
-        if (isOptionRelated(cand) || hasFormControls(cand) || !isBeforeFirst(cand) || !isAfterPrevControl(cand)) continue;
+        if (isOptionRelated(cand) || hasFormControls(cand) || belongsToOtherOption(cand) || !isBeforeFirst(cand) || !isAfterPrevControl(cand)) continue;
         const txt = getCleanNodeText(cand, null);
         if (isValidPromptText(txt)) return txt;
       }
@@ -684,9 +698,9 @@
       const secondaryCands = Array.from(container.querySelectorAll('p, strong, span, div'));
       if (preferNearestBeforeFirst) secondaryCands.reverse();
       for (const cand of secondaryCands) {
-        if (isOptionRelated(cand) || hasFormControls(cand) || !isBeforeFirst(cand) || !isAfterPrevControl(cand)) continue;
+        if (isOptionRelated(cand) || hasFormControls(cand) || belongsToOtherOption(cand) || !isBeforeFirst(cand) || !isAfterPrevControl(cand)) continue;
         const hasChildPrompt = Array.from(cand.children || []).some((ch) => {
-          if (isOptionRelated(ch) || hasFormControls(ch) || !isBeforeFirst(ch)) return false;
+          if (isOptionRelated(ch) || hasFormControls(ch) || belongsToOtherOption(ch) || !isBeforeFirst(ch)) return false;
           return isValidPromptText(getCleanNodeText(ch, null));
         });
         if (hasChildPrompt) continue;
@@ -700,7 +714,7 @@
         if (ch.nodeType === 3) {
           const t = (ch.nodeValue || '').trim();
           if (t) directBefore.push(t);
-        } else if (ch.nodeType === 1 && !hasFormControls(ch) && !isOptionRelated(ch) && isAfterPrevControl(ch)) {
+        } else if (ch.nodeType === 1 && !hasFormControls(ch) && !isOptionRelated(ch) && !belongsToOtherOption(ch) && isAfterPrevControl(ch)) {
           const t = getCleanNodeText(ch, null);
           if (t) directBefore.push(t);
         }
@@ -750,6 +764,25 @@
     if (explicitContainer && list.every((el) => explicitContainer.contains(el))) {
       const fallbackHit = findPromptInsideContainer(explicitContainer, true);
       if (fallbackHit) return fallbackHit;
+      if (!containsNonChoiceFormControls(explicitContainer)) {
+        const firstContainerCtrl = explicitContainer.querySelector(
+          'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]), select, textarea, [aria-haspopup="listbox"], [role="combobox"], [role="radio"]'
+        );
+        const headerCands = explicitContainer.querySelectorAll(
+          'legend, .application-label, .question-title, [data-automation-id*="label"]'
+        );
+        for (const cand of headerCands) {
+          if (isOptionRelated(cand) || hasFormControls(cand)) continue;
+          if (
+            firstContainerCtrl &&
+            !(cand.compareDocumentPosition(firstContainerCtrl) & Node.DOCUMENT_POSITION_FOLLOWING)
+          ) {
+            continue;
+          }
+          const txt = getCleanNodeText(cand, null);
+          if (isValidPromptText(txt)) return txt;
+        }
+      }
     }
 
     return '';
@@ -1356,6 +1389,9 @@
     } else if (status === 'pending') {
       target.style.outline = '2px solid #d97706';
       target.style.outlineOffset = '1px';
+    } else if (status === 'review') {
+      target.style.outline = '2px dashed #d97706';
+      target.style.outlineOffset = '1px';
     }
   }
 
@@ -1396,6 +1432,7 @@
 
     const text = document.createElement('div');
     const pendingCount = (summary.pendingRequired || []).length;
+    const reviewCount = (summary.pendingReview || []).length;
     const parts = [`Job Autofill: ${summary.filled || 0} rellenados`];
     if (summary.corrected > 0) parts.push(`${summary.corrected} corregidos`);
     if (summary.uploadedCv) {
@@ -1405,7 +1442,15 @@
     } else if (summary.cvUpload && summary.cvUpload.status === 'already_filled') {
       parts.push('CV: ya adjunto');
     }
-    parts.push(pendingCount > 0 ? `${pendingCount} obligatorios pendientes` : 'Listo para revisar');
+    if (pendingCount > 0) {
+      parts.push(`${pendingCount} obligatorios pendientes`);
+    }
+    if (reviewCount > 0) {
+      parts.push(`${reviewCount} para revisar`);
+    }
+    if (pendingCount === 0 && reviewCount === 0) {
+      parts.push('Listo para revisar');
+    }
     text.textContent = parts.join(' | ');
     if (summary.cvUpload && summary.cvUpload.status === 'failed') {
       box.style.borderColor = '#dc2626';
@@ -1454,13 +1499,59 @@
     document.body.appendChild(box);
   }
 
-  function isRequiredField(el, meta) {
-    return Boolean(
-      el.required ||
-      el.getAttribute('aria-required') === 'true' ||
-      /\*/.test(extractLabelText(el)) ||
-      (meta && (/\*/.test(meta.label || '') || /\*/.test(meta.groupLabel || '')))
+  const REQUIRED_ASTERISK_RX = /[*\u2731\uFE61\uFF0A]/;
+
+  function containsNonChoiceFormControls(container) {
+    if (!container) return false;
+    const ctrls = container.querySelectorAll(
+      'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]), select, textarea, [aria-haspopup="listbox"], [role="combobox"]'
     );
+    for (const c of ctrls) {
+      const tag = (c.tagName || '').toLowerCase();
+      const type = (c.type || '').toLowerCase();
+      if (tag === 'input' && (type === 'checkbox' || type === 'radio')) continue;
+      if (isControlAvailable(c)) return true;
+    }
+    return false;
+  }
+
+  function isRequiredField(el, meta) {
+    if (!el) return false;
+    if (el.required || el.getAttribute('aria-required') === 'true') return true;
+    const lbl = extractLabelText(el);
+    if (REQUIRED_ASTERISK_RX.test(lbl)) return true;
+    if (meta && (REQUIRED_ASTERISK_RX.test(meta.label || '') || REQUIRED_ASTERISK_RX.test(meta.groupLabel || ''))) {
+      return true;
+    }
+    const container = el.closest(
+      '.application-question, fieldset, [role="group"], [role="radiogroup"], .field, .form-field, .form-group'
+    );
+    if (container && (countFormControls(container) <= 1 || !containsNonChoiceFormControls(container))) {
+      if (container.getAttribute('aria-required') === 'true' || container.getAttribute('data-required') === 'true') {
+        return true;
+      }
+      const reqBadge = container.querySelector('.application-label .required, legend .required, .question-title .required');
+      if (reqBadge && isElementVisible(reqBadge, true)) return true;
+    }
+    return false;
+  }
+
+  function formatPendingLabel(meta, fallback) {
+    const cleanLabel = meta && meta.label ? String(meta.label).replace(/\s+/g, ' ').trim() : '';
+    const cleanGroup = meta && meta.groupLabel ? String(meta.groupLabel).replace(/\s+/g, ' ').trim() : '';
+    const cleanName = meta && meta.name ? String(meta.name).replace(/\s+/g, ' ').trim() : '';
+    const cleanAria = meta && meta.ariaLabel ? String(meta.ariaLabel).replace(/\s+/g, ' ').trim() : '';
+    const cleanPlaceholder = meta && meta.placeholder ? String(meta.placeholder).replace(/\s+/g, ' ').trim() : '';
+
+    if (cleanGroup && cleanLabel) {
+      const normL = cleanLabel.toLowerCase();
+      const normG = cleanGroup.toLowerCase();
+      if (normL.includes(normG)) return cleanLabel;
+      if (normG.includes(normL)) return cleanGroup;
+      const combined = `${cleanGroup}: ${cleanLabel}`;
+      return combined.length > 160 ? combined.slice(0, 157) + '...' : combined;
+    }
+    return cleanLabel || cleanGroup || cleanAria || cleanPlaceholder || cleanName || fallback;
   }
 
   function makeStandardDescriptor(el, tag, type, isCustomSelect, sectionIdMap, engine) {
@@ -1636,10 +1727,25 @@
 
   function isRequiredChoiceGroup(item) {
     if (!item) return false;
-    if (item.containerEl && item.containerEl.getAttribute('aria-required') === 'true') return true;
-    if (item.meta && (/\*/.test(item.meta.label || '') || /\*/.test(item.meta.groupLabel || ''))) return true;
+    if (
+      item.containerEl &&
+      (item.containerEl.getAttribute('aria-required') === 'true' ||
+        item.containerEl.getAttribute('data-required') === 'true')
+    ) {
+      return true;
+    }
+    if (item.meta && (REQUIRED_ASTERISK_RX.test(item.meta.label || '') || REQUIRED_ASTERISK_RX.test(item.meta.groupLabel || ''))) {
+      return true;
+    }
     const els = item.optionEls || item.radios || item.checkboxes || [];
-    return els.some((el) => Boolean(el.required || el.getAttribute('aria-required') === 'true'));
+    if (els.some((el) => Boolean(el.required || el.getAttribute('aria-required') === 'true'))) {
+      return true;
+    }
+    if (item.containerEl && !containsNonChoiceFormControls(item.containerEl)) {
+      const reqBadge = item.containerEl.querySelector('.application-label .required, legend .required, .question-title .required');
+      if (reqBadge && isElementVisible(reqBadge, true)) return true;
+    }
+    return false;
   }
 
   function pickOptionMatch(optionsList, resolved, engine) {
@@ -2185,8 +2291,13 @@
           }
         }
         const hasStandaloneBooleanBox = boxes.some((b) => {
-          const singleKind = engine.classifyFieldRaw(makeStandardDescriptor(b, 'input', 'checkbox', false, sectionIdMap, engine).meta);
-          return singleKind === 'privacyConsent' || singleKind === 'languageFluentCheck';
+          const boxMeta = makeStandardDescriptor(b, 'input', 'checkbox', false, sectionIdMap, engine).meta;
+          const singleKind = engine.classifyFieldRaw(boxMeta);
+          return (
+            singleKind === 'privacyConsent' ||
+            singleKind === 'languageFluentCheck' ||
+            (typeof engine.isDeclarationField === 'function' && engine.isDeclarationField(boxMeta))
+          );
         });
         if (!hasInterveningControls && !hasStandaloneBooleanBox) {
           const groupMeta = buildChoiceGroupMeta(boxes, true, sectionIdMap);
@@ -2284,6 +2395,9 @@
     let corrected = 0;
     let skipped = 0;
     const pendingRequired = [];
+    const pendingReview = [];
+    const isDeclarationMeta = (meta) =>
+      Boolean(meta && typeof engine.isDeclarationField === 'function' && engine.isDeclarationField(meta));
 
     for (let i = 0; i < descriptors.length; i++) {
       const item = descriptors[i];
@@ -2312,10 +2426,15 @@
             continue;
           }
         }
-        if (!alreadyChecked && isRequiredChoiceGroup(item)) {
+        if (!alreadyChecked) {
           const pendingEl = getChoiceProxyElement(item.el) || item.containerEl || item.el;
-          markElement(pendingEl, 'pending');
-          pendingRequired.push(item.meta.label || item.meta.name || 'Radio obligatorio');
+          if (isRequiredChoiceGroup(item)) {
+            markElement(pendingEl, 'pending');
+            pendingRequired.push(formatPendingLabel(item.meta, 'Radio obligatorio'));
+          } else if (isDeclarationMeta(item.meta)) {
+            markElement(pendingEl, 'review');
+            pendingReview.push(formatPendingLabel(item.meta, 'Declaracion para revisar'));
+          }
         }
         continue;
       }
@@ -2363,10 +2482,15 @@
             continue;
           }
         }
-        if (!alreadyChecked && isRequiredChoiceGroup(item)) {
+        if (!alreadyChecked) {
           const pendingEl = getChoiceProxyElement(item.el) || item.containerEl || item.el;
-          markElement(pendingEl, 'pending');
-          pendingRequired.push(item.meta.label || item.meta.name || 'Casillas obligatorias');
+          if (isRequiredChoiceGroup(item)) {
+            markElement(pendingEl, 'pending');
+            pendingRequired.push(formatPendingLabel(item.meta, 'Casillas obligatorias'));
+          } else if (isDeclarationMeta(item.meta)) {
+            markElement(pendingEl, 'review');
+            pendingReview.push(formatPendingLabel(item.meta, 'Declaracion para revisar'));
+          }
         }
         continue;
       }
@@ -2413,9 +2537,14 @@
             }
           }
         }
-        if (!alreadySelected && isRequiredChoiceGroup(item)) {
-          markElement(item.containerEl || item.el, 'pending');
-          pendingRequired.push(item.meta.label || item.meta.name || 'Seleccion obligatoria');
+        if (!alreadySelected) {
+          if (isRequiredChoiceGroup(item)) {
+            markElement(item.containerEl || item.el, 'pending');
+            pendingRequired.push(formatPendingLabel(item.meta, 'Seleccion obligatoria'));
+          } else if (isDeclarationMeta(item.meta)) {
+            markElement(item.containerEl || item.el, 'review');
+            pendingReview.push(formatPendingLabel(item.meta, 'Declaracion para revisar'));
+          }
         }
         continue;
       }
@@ -2433,9 +2562,14 @@
           } else {
             skipped++;
           }
-        } else if (!el.checked && isRequiredField(el, item.meta)) {
+        } else if (el.checked) {
+          skipped++;
+        } else if (isRequiredField(el, item.meta)) {
           markElement(getChoiceProxyElement(el) || el, 'pending');
-          pendingRequired.push(item.meta.label || 'Casilla obligatoria');
+          pendingRequired.push(formatPendingLabel(item.meta, 'Casilla obligatoria'));
+        } else if (isDeclarationMeta(item.meta)) {
+          markElement(getChoiceProxyElement(el) || el, 'review');
+          pendingReview.push(formatPendingLabel(item.meta, 'Declaracion para revisar'));
         }
         continue;
       }
@@ -2455,9 +2589,14 @@
             continue;
           }
         }
-        if (looksPlaceholder && isRequiredField(el, item.meta)) {
-          markElement(el, 'pending');
-          pendingRequired.push(item.meta.label || item.meta.ariaLabel || 'Desplegable obligatorio');
+        if (looksPlaceholder) {
+          if (isRequiredField(el, item.meta)) {
+            markElement(el, 'pending');
+            pendingRequired.push(formatPendingLabel(item.meta, 'Desplegable obligatorio'));
+          } else if (isDeclarationMeta(item.meta)) {
+            markElement(el, 'review');
+            pendingReview.push(formatPendingLabel(item.meta, 'Declaracion para revisar'));
+          }
         }
         continue;
       }
@@ -2476,9 +2615,14 @@
             continue;
           }
         }
-        if (!alreadyFilled && isRequiredField(el, item.meta)) {
-          markElement(el, 'pending');
-          pendingRequired.push(item.meta.label || item.meta.name || 'Selector obligatorio');
+        if (!alreadyFilled) {
+          if (isRequiredField(el, item.meta)) {
+            markElement(el, 'pending');
+            pendingRequired.push(formatPendingLabel(item.meta, 'Selector obligatorio'));
+          } else if (isDeclarationMeta(item.meta)) {
+            markElement(el, 'review');
+            pendingReview.push(formatPendingLabel(item.meta, 'Declaracion para revisar'));
+          }
         }
         continue;
       }
@@ -2513,11 +2657,11 @@
         }
       } else if (!currentVal && isRequiredField(el, item.meta)) {
         markElement(el, 'pending');
-        pendingRequired.push(item.meta.label || item.meta.placeholder || item.meta.name || 'Campo obligatorio');
+        pendingRequired.push(formatPendingLabel(item.meta, 'Campo obligatorio'));
       }
     }
 
-    const summary = { filled, corrected, skipped, pendingRequired };
+    const summary = { filled, corrected, skipped, pendingRequired, pendingReview };
     if (!opts.deferToast) {
       showToast(summary);
     }

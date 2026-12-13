@@ -190,7 +190,7 @@ async function injectAndRunFrame(tabId, frameId, profile, options) {
       if (typeof window.__jobAutofillRun === 'function') {
         return await window.__jobAutofillRun(prof, opts);
       }
-      return { filled: 0, skipped: 0, pendingRequired: [] };
+      return { filled: 0, skipped: 0, pendingRequired: [], pendingReview: [] };
     },
     args: [profile, Object.assign({ deferToast: true }, options || {})]
   });
@@ -252,7 +252,7 @@ async function injectAndRunAllFramesFallback(tabId, profile, options, allFrames)
       if (typeof window.__jobAutofillRun === 'function') {
         return await window.__jobAutofillRun(prof, opts);
       }
-      return { filled: 0, skipped: 0, pendingRequired: [] };
+      return { filled: 0, skipped: 0, pendingRequired: [], pendingReview: [] };
     },
     args: [profile, Object.assign({ deferToast: true }, options || {})]
   });
@@ -539,7 +539,7 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
     }
   }
 
-  const summary = { filled: 0, corrected: 0, skipped: 0, pendingRequired: [], uploadedCv, cvUpload, atsWaitedMs };
+  const summary = { filled: 0, corrected: 0, skipped: 0, pendingRequired: [], pendingReview: [], uploadedCv, cvUpload, atsWaitedMs };
   for (const r of results || []) {
     if (r && r.result) {
       summary.filled += r.result.filled || 0;
@@ -547,6 +547,9 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
       summary.skipped += r.result.skipped || 0;
       if (Array.isArray(r.result.pendingRequired)) {
         summary.pendingRequired.push(...r.result.pendingRequired);
+      }
+      if (Array.isArray(r.result.pendingReview)) {
+        summary.pendingReview.push(...r.result.pendingReview);
       }
     }
   }

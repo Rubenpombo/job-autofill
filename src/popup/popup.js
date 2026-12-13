@@ -249,15 +249,23 @@
         if (cvStatus.html) {
           html += cvStatus.html;
         }
-        if (s.pendingRequired && s.pendingRequired.length > 0) {
+        const hasPendingReq = Array.isArray(s.pendingRequired) && s.pendingRequired.length > 0;
+        const hasPendingRev = Array.isArray(s.pendingReview) && s.pendingReview.length > 0;
+        if (hasPendingReq) {
           const items = s.pendingRequired
-            .slice(0, 6)
             .map((label) => `<li>${escapeHtml(label)}</li>`)
             .join('');
-          html += `<div style="margin-top:6px;">Obligatorios pendientes (${s.pendingRequired.length}):</div><ul>${items}</ul>`;
-        } else if (cvStatus.hasFailure) {
-          html += '<div style="margin-top:4px;color:#fcd34d;">Revisa el adjunto del CV y los campos en verde antes de enviar.</div>';
-        } else {
+          html += `<div style="margin-top:6px;">Obligatorios pendientes (${s.pendingRequired.length}):</div><ul data-pending-required>${items}</ul>`;
+        }
+        if (hasPendingRev) {
+          const reviewItems = s.pendingReview
+            .map((label) => `<li>${escapeHtml(label)}</li>`)
+            .join('');
+          html += `<div style="margin-top:6px;">Declaraciones para revisar (${s.pendingReview.length}):</div><ul data-pending-review>${reviewItems}</ul>`;
+        }
+        if (cvStatus.hasFailure) {
+          html += '<div style="margin-top:4px;color:#fcd34d;">Revisa el adjunto del CV y los campos marcados antes de enviar.</div>';
+        } else if (!hasPendingReq && !hasPendingRev) {
           html += '<div style="margin-top:4px;color:#86efac;">Revisa los campos en verde antes de enviar.</div>';
         }
         showResult(html, false, cvStatus.hasFailure ? 'cv-warning' : '');

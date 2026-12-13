@@ -97,10 +97,13 @@ test('Default profile has no personal data and leaves sensitive fields empty', (
   assert.equal(DEFAULT_PROFILE.career.spanishLevel, '');
   assert.equal(DEFAULT_PROFILE.screening.authorizedToWork, '');
   assert.equal(DEFAULT_PROFILE.screening.requireSponsorship, '');
+  assert.equal(DEFAULT_PROFILE.screening.autoCheckPrivacyConsent, false);
 
   const emptyProfile = normalizeProfile(DEFAULT_PROFILE);
   assert.equal(engine.resolveFieldValue('authorizedToWork', emptyProfile, { tagName: 'select', label: 'Authorized to work?' }).value, '');
   assert.equal(engine.resolveFieldValue('requireSponsorship', emptyProfile, { tagName: 'select', label: 'Require sponsorship?' }).value, '');
+  assert.equal(engine.resolveFieldValue('privacyConsent', emptyProfile, { tagName: 'input', type: 'checkbox', label: 'I accept the Privacy Policy' }).checked, false);
+  assert.equal(engine.resolveFieldValue('privacyConsent', emptyProfile, { tagName: 'select', label: 'Do you accept our Privacy Policy?' }).value, '');
   assert.equal(engine.resolveFieldValue('englishLevel', emptyProfile, { tagName: 'select', label: 'English' }).value, '');
   assert.equal(engine.resolveFieldValue('spanishLevel', emptyProfile, { tagName: 'select', label: 'Spanish' }).value, '');
   assert.equal(engine.resolveFieldValue('languages', emptyProfile, { tagName: 'select', label: 'Languages' }).value, '');
@@ -2468,4 +2471,141 @@ test('Stored resume normalization and local CV parser (EN/ES text, PDF FlateDeco
   assert.equal(mergedOverwrite.profile.personal.firstName, 'Alex');
   assert.equal(mergedOverwrite.profile.screening.authorizedToWork, 'yes');
   assert.equal(mergedOverwrite.profile.automation.bridgeUrl, 'http://127.0.0.1:48123');
+});
+
+test('Declaration and privacy consent guards (EN/ES): NDA, background checks, identity verification, right-to-work notices, and default off', () => {
+  const defaultProf = normalizeProfile({});
+  const privacyEnabledProf = normalizeProfile({
+    screening: {
+      autoCheckPrivacyConsent: true,
+      authorizedToWork: 'yes',
+      nonCompeteAgreement: 'no'
+    }
+  });
+
+  // 1. Pure privacy/GDPR notices classify as privacyConsent, stay unchecked on default profile, and check only when opted in
+  const privacyFields = [
+    { tagName: 'input', type: 'checkbox', label: 'I have read and agree to the Applicant Privacy Notice' },
+    { tagName: 'input', type: 'checkbox', label: 'He leido y acepto la Politica de Privacidad y proteccion de datos (RGPD)' },
+    { tagName: 'input', type: 'checkbox', label: 'I consent to the processing of my personal data for recruitment' },
+    { tagName: 'input', type: 'checkbox', label: 'Consiento el tratamiento de mis datos personales conforme a la LOPDGDD' },
+    { tagName: 'select', label: 'Do you accept our Privacy Policy?' }
+  ];
+  for (const field of privacyFields) {
+    assert.equal(engine.classifyFieldRaw(field), 'privacyConsent', `Expected privacyConsent for: ${field.label}`);
+    assert.equal(engine.isDeclarationField(field), true, `Expected declaration flag for: ${field.label}`);
+    const defaultRes = engine.resolveFieldValue('privacyConsent', defaultProf, field);
+    assert.equal(defaultRes.checked, false);
+    assert.equal(defaultRes.value, '');
+    const optedInRes = engine.resolveFieldValue('privacyConsent', privacyEnabledProf, field);
+    assert.equal(optedInRes.checked, true);
+  }
+
+  // 2. Non-privacy declarations (Woven/Wave/Sysdig patterns + EN/ES siblings) must NEVER classify as privacyConsent or auto-fill
+  const protectedDeclarations = [
+    // Woven-style NDA & background check
+    { tagName: 'input', type: 'checkbox', label: 'I have read and agree to the Candidate Non-Disclosure Agreement (NDA)' },
+    { tagName: 'input', type: 'checkbox', label: 'I agree', groupLabel: 'Applicant N.D.A. Acknowledgement' },
+    { tagName: 'input', type: 'checkbox', label: 'He leido y acepto el acuerdo de confidencialidad (NDA) y no divulgacion' },
+    { tagName: 'input', type: 'checkbox', label: 'I acknowledge and consent to a pre-employment background check' },
+    { tagName: 'input', type: 'checkbox', label: 'Consiento la comprobacion de antecedentes penales y laborales' },
+    // Wave-style future background check + no-issues declaration
+    {
+      tagName: 'input',
+      type: 'checkbox',
+      label: 'I understand and agree that an offer of employment is contingent upon a future background check and I foresee no issues with the result'
+    },
+    {
+      tagName: 'input',
+      type: 'checkbox',
+      label: 'Acepto que la contratacion quede supeditada a una futura verificacion de antecedentes y no preveo ningun problema con el resultado'
+    },
+    {
+      tagName: 'input',
+      type: 'radio',
+      label: 'Do you agree to a future background check and anticipate no issues with the result?',
+      options: [{ value: 'yes', text: 'Yes' }, { value: 'no', text: 'No' }]
+    },
+    // Sysdig-style right-to-work, background & identity verification notices (standalone & combined)
+    {
+      tagName: 'input',
+      type: 'checkbox',
+      label: 'I acknowledge that I must hold the legal right to work in the country of employment'
+    },
+    {
+      tagName: 'input',
+      type: 'checkbox',
+      label: 'Reconozco el aviso sobre el derecho legal a trabajar y autorizacion laboral'
+    },
+    {
+      tagName: 'input',
+      type: 'checkbox',
+      label: 'I acknowledge and consent to background and identity verification checks'
+    },
+    {
+      tagName: 'input',
+      type: 'checkbox',
+      label: 'Acepto el aviso de verificacion de identidad y comprobacion de antecedentes'
+    },
+    {
+      tagName: 'select',
+      label: 'Right to work and background/identity verification notice: I acknowledge the notice',
+      options: [{ value: 'yes', text: 'Yes, I acknowledge' }, { value: 'no', text: 'No' }]
+    },
+    {
+      tagName: 'input',
+      type: 'radio',
+      label: 'Aviso sobre derecho a trabajar: reconozco que debo acreditar mi permiso de trabajo',
+      options: [{ value: 'si', text: 'Si' }, { value: 'no', text: 'No' }]
+    },
+    // Combined privacy + protected declarations must also stay excluded from privacyConsent
+    {
+      tagName: 'input',
+      type: 'checkbox',
+      label: 'I have read the Privacy Policy and consent to a background check and NDA'
+    },
+    {
+      tagName: 'input',
+      type: 'checkbox',
+      label: 'Acepto la politica de privacidad, la verificacion de identidad y el derecho a trabajar'
+    },
+    // Generic terms / truthfulness attestations without privacy context
+    { tagName: 'input', type: 'checkbox', label: 'I agree to the terms and conditions' },
+    { tagName: 'input', type: 'checkbox', label: 'I certify that all information provided is true and accurate' },
+    { tagName: 'input', type: 'checkbox', label: 'Certifico que la informacion proporcionada es veraz y completa' }
+  ];
+
+  for (const field of protectedDeclarations) {
+    assert.equal(engine.classifyFieldRaw(field), null, `Expected null classification for declaration: ${field.label}`);
+    assert.equal(engine.isDeclarationField(field), true, `Expected isDeclarationField=true for: ${field.label}`);
+  }
+
+  // 3. Marketing / future-opportunities checkboxes (Veepee/AiFi/Lodgify) stay null and are NOT flagged as declarations
+  const marketingBoxes = [
+    { tagName: 'input', type: 'checkbox', label: 'Subscribe to our marketing newsletter and job alerts' },
+    { tagName: 'input', type: 'checkbox', label: 'Acepto recibir comunicaciones comerciales y futuras oportunidades' },
+    { tagName: 'input', type: 'checkbox', label: 'I agree', groupLabel: 'Join our talent community for future job opportunities' },
+    { tagName: 'input', type: 'checkbox', label: 'Quiero recibir alertas de empleo y novedades promocionales' }
+  ];
+  for (const box of marketingBoxes) {
+    assert.equal(engine.classifyFieldRaw(box), null, `Expected null for marketing box: ${box.label}`);
+    assert.equal(engine.isDeclarationField(box), false, `Expected isDeclarationField=false for marketing box: ${box.label}`);
+  }
+
+  // 4. Genuine authorizedToWork and nonCompeteAgreement questions still classify properly
+  assert.equal(
+    engine.classifyFieldRaw({ tagName: 'select', label: 'Are you legally authorized to work in Spain?' }),
+    'authorizedToWork'
+  );
+  assert.equal(
+    engine.classifyFieldRaw({ tagName: 'select', label: 'Tienes derecho a trabajar en Espana?' }),
+    'authorizedToWork'
+  );
+  assert.equal(
+    engine.classifyFieldRaw({
+      tagName: 'select',
+      label: 'Do you have any non-compete, non-solicitation, confidentiality, or other agreement(s) that may limit your ability to perform this role?'
+    }),
+    'nonCompeteAgreement'
+  );
 });

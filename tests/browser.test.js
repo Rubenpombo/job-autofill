@@ -296,12 +296,19 @@ async function runPopupOnTab(browser, tabId, options = {}) {
   const { targetId: popupTargetId } = await browser.cdp.send('Target.createTarget', { url: popupUrl });
   const popupSession = await browser.cdp.attach(popupTargetId);
 
+  const waitForStoredCv = options.waitForStoredCv !== false;
   await waitUntil(async () => {
     return await browser.cdp.evaluate(
       popupSession,
       `(() => {
+        const badge = document.getElementById('profileBadge');
+        const btn = document.getElementById('fillBtn');
         const sel = document.getElementById('cvSelect');
-        return Boolean(sel && sel.querySelector('option[value="__stored__"]') && document.getElementById('fillBtn'));
+        if (!btn || !badge || badge.textContent === 'Cargando...') return false;
+        if (${JSON.stringify(waitForStoredCv)}) {
+          return Boolean(sel && sel.querySelector('option[value="__stored__"]'));
+        }
+        return true;
       })()`
     );
   });
@@ -349,12 +356,16 @@ async function runPopupOnTab(browser, tabId, options = {}) {
         const btn = document.getElementById('fillBtn');
         if (!box || box.classList.contains('hidden') || !btn || btn.disabled) return null;
         const statusEl = box.querySelector('[data-cv-status]');
+        const reqItems = Array.from(box.querySelectorAll('[data-pending-required] li')).map((li) => li.textContent.trim());
+        const revItems = Array.from(box.querySelectorAll('[data-pending-review] li')).map((li) => li.textContent.trim());
         return {
           className: box.className,
           text: box.textContent.replace(/\\s+/g, ' ').trim(),
           html: box.innerHTML,
           cvStatus: statusEl ? statusEl.getAttribute('data-cv-status') : '',
-          cvStatusText: statusEl ? statusEl.textContent.replace(/\\s+/g, ' ').trim() : ''
+          cvStatusText: statusEl ? statusEl.textContent.replace(/\\s+/g, ' ').trim() : '',
+          pendingRequiredItems: reqItems,
+          pendingReviewItems: revItems
         };
       })()`
     );
@@ -1029,6 +1040,429 @@ test('Browser regression: ATS core field correction only modifies parser-identif
       }
     } finally {
       await tab.close();
+    }
+  });
+});
+
+const WOVEN_LEVER_FORM_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Woven by Toyota (Local Copy)</title></head>
+<body>
+  <form id="application-form">
+    <h1>Software Engineer - Woven</h1>
+    <ul>
+      <li class="application-question">
+        <label>
+          <div class="application-label">Full name <span class="required">&#10033;</span></div>
+          <div class="application-field"><input id="woven-name" type="text" name="name" required></div>
+        </label>
+      </li>
+      <li class="application-question">
+        <label>
+          <div class="application-label">Email <span class="required">&#10033;</span></div>
+          <div class="application-field"><input id="woven-email" type="email" name="email" required></div>
+        </label>
+      </li>
+      <li class="application-question custom-question">
+        <div class="application-label">Applicant Declarations <span class="required">&#10033;</span></div>
+        <div class="application-field">
+          <ul>
+            <li>
+              <label>
+                <input id="woven-bg" type="checkbox" name="cards[woven][field0]" value="bg" required>
+                <span>I acknowledge and consent to a pre-employment background check</span>
+              </label>
+            </li>
+            <li>
+              <label>
+                <input id="woven-nda" type="checkbox" name="cards[woven][field1]" value="nda">
+                <span>I have read and agree to the Candidate Non-Disclosure Agreement (NDA)</span>
+              </label>
+            </li>
+            <li>
+              <label>
+                <input id="woven-privacy" type="checkbox" name="cards[woven][field2]" value="privacy" required>
+                <span>I have read and understood the Applicant Privacy Notice</span>
+              </label>
+            </li>
+          </ul>
+        </div>
+      </li>
+      <li class="application-question custom-question">
+        <div class="application-label">Job Updates</div>
+        <div class="application-field">
+          <ul>
+            <li>
+              <label>
+                <input id="woven-marketing" type="checkbox" name="cards[woven][field3]" value="mkt">
+                <span>Subscribe to marketing emails and future job opportunities</span>
+              </label>
+            </li>
+          </ul>
+        </div>
+      </li>
+    </ul>
+    <button type="submit">Submit application</button>
+  </form>
+</body>
+</html>`;
+
+const WAVE_LEVER_FORM_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Wave (Local Copy)</title></head>
+<body>
+  <form id="application-form">
+    <h1>Backend Engineer - Wave</h1>
+    <ul>
+      <li class="application-question">
+        <label>
+          <div class="application-label">Full name <span class="required">*</span></div>
+          <div class="application-field"><input id="wave-name" type="text" name="name" required></div>
+        </label>
+      </li>
+      <li class="application-question">
+        <label>
+          <div class="application-label">Email <span class="required">*</span></div>
+          <div class="application-field"><input id="wave-email" type="email" name="email" required></div>
+        </label>
+      </li>
+      <li class="application-question custom-question">
+        <div class="application-label">Background Check Declaration <span class="required">&#10033;</span></div>
+        <div class="application-field">
+          <ul>
+            <li>
+              <label>
+                <input id="wave-bg" type="checkbox" name="cards[wave][field0]" value="agree" required>
+                <span>I understand and agree that an offer of employment is contingent upon a future background check, and I do not foresee any issues with the result</span>
+              </label>
+            </li>
+          </ul>
+        </div>
+      </li>
+      <li class="application-question custom-question">
+        <div class="application-label">Candidate Privacy Notice</div>
+        <div class="application-field">
+          <ul>
+            <li>
+              <label>
+                <input id="wave-privacy-opt" type="checkbox" name="cards[wave][field1]" value="privacy">
+                <span>I acknowledge that I have read the Candidate Privacy Notice</span>
+              </label>
+            </li>
+          </ul>
+        </div>
+      </li>
+      <li class="application-question custom-question">
+        <div class="application-label">Talent Community</div>
+        <div class="application-field">
+          <ul>
+            <li>
+              <label>
+                <input id="wave-marketing" type="checkbox" name="cards[wave][field2]" value="talent">
+                <span>Keep me informed about future roles and marketing newsletters</span>
+              </label>
+            </li>
+          </ul>
+        </div>
+      </li>
+    </ul>
+    <button type="submit">Submit application</button>
+  </form>
+</body>
+</html>`;
+
+const SYSDIG_LEVER_FORM_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Sysdig (Local Copy)</title></head>
+<body>
+  <form id="application-form">
+    <h1>Security Engineer - Sysdig</h1>
+    <ul>
+      <li class="application-question">
+        <label>
+          <div class="application-label">Full name <span class="required">&#10033;</span></div>
+          <div class="application-field"><input id="sysdig-name" type="text" name="name" required></div>
+        </label>
+      </li>
+      <li class="application-question">
+        <label>
+          <div class="application-label">Email <span class="required">&#10033;</span></div>
+          <div class="application-field"><input id="sysdig-email" type="email" name="email" required></div>
+        </label>
+      </li>
+      <li class="application-question custom-question">
+        <div class="application-label">Right to Work Notice <span class="required">&#10033;</span></div>
+        <div class="application-field">
+          <ul>
+            <li>
+              <label>
+                <input id="sysdig-rtw" type="checkbox" name="cards[sysdig][field0]" value="ack">
+                <span>I agree</span>
+              </label>
+            </li>
+          </ul>
+        </div>
+      </li>
+      <li class="application-question custom-question">
+        <div class="application-label">Background and Identity Verification <span class="required">&#10033;</span></div>
+        <div class="application-field">
+          <ul>
+            <li>
+              <label>
+                <input id="sysdig-bg-id" type="checkbox" name="cards[sysdig][field1]" value="yes" required>
+                <span>I acknowledge and consent to background and identity verification checks</span>
+              </label>
+            </li>
+          </ul>
+        </div>
+      </li>
+      <li class="application-question custom-question">
+        <div class="application-label">Privacy Notice <span class="required">&#10033;</span></div>
+        <div class="application-field">
+          <ul>
+            <li>
+              <label>
+                <input id="sysdig-privacy" type="checkbox" name="cards[sysdig][field2]" value="yes" required>
+                <span>I have read and understood the Applicant Privacy Notice</span>
+              </label>
+            </li>
+          </ul>
+        </div>
+      </li>
+      <li class="application-question custom-question">
+        <div class="application-label">Marketing Preferences</div>
+        <div class="application-field">
+          <ul>
+            <li>
+              <label>
+                <input id="sysdig-marketing" type="checkbox" name="cards[sysdig][field3]" value="mkt">
+                <span>Send me promotional communications and job alerts</span>
+              </label>
+            </li>
+          </ul>
+        </div>
+      </li>
+    </ul>
+    <button type="submit">Submit application</button>
+  </form>
+</body>
+</html>`;
+
+async function setTestProfileStorage(browser, profilePatch = null) {
+  await browser.cdp.evaluate(
+    browser.swSession,
+    `(async () => {
+      const k1 = globalThis.JobAutofillProfile.STORAGE_KEY;
+      const k2 = globalThis.JobAutofillProfile.RESUME_STORAGE_KEY;
+      await chrome.storage.local.remove([k1, k2]);
+      if (${JSON.stringify(Boolean(profilePatch))}) {
+        const normalized = globalThis.JobAutofillProfile.normalizeProfile(${JSON.stringify(profilePatch)});
+        await chrome.storage.local.set({ [k1]: normalized });
+      }
+      return true;
+    })()`
+  );
+}
+
+test('Browser regression: declarations on Woven, Wave, and Sysdig forms stay unchecked with default profile and report items for review', async (t) => {
+  const server = await createFixtureServer({
+    '/woven': WOVEN_LEVER_FORM_HTML,
+    '/wave': WAVE_LEVER_FORM_HTML,
+    '/sysdig': SYSDIG_LEVER_FORM_HTML
+  });
+  const browser = await launchExtensionBrowser();
+
+  t.after(async () => {
+    await browser.close();
+    await server.close();
+  });
+
+  await t.test('Fresh default profile leaves all Woven, Wave, and Sysdig declarations unchecked (even when required) and lists them for review', async () => {
+    await setTestProfileStorage(browser, null);
+
+    // 1. Woven form
+    const wovenRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/woven`, { waitForStoredCv: false });
+    try {
+      const state = await browser.cdp.evaluate(
+        wovenRun.formSession,
+        `(() => {
+          const markStatus = (id) => {
+            const el = document.getElementById(id);
+            const lbl = el && el.closest('label');
+            return el.getAttribute('data-job-autofill-mark') || (lbl ? lbl.getAttribute('data-job-autofill-mark') : '') || '';
+          };
+          return {
+            bgChecked: document.getElementById('woven-bg').checked,
+            ndaChecked: document.getElementById('woven-nda').checked,
+            privacyChecked: document.getElementById('woven-privacy').checked,
+            mktChecked: document.getElementById('woven-marketing').checked,
+            bgStatus: markStatus('woven-bg'),
+            ndaStatus: markStatus('woven-nda'),
+            privacyStatus: markStatus('woven-privacy'),
+            mktStatus: markStatus('woven-marketing')
+          };
+        })()`
+      );
+      assert.equal(state.bgChecked, false);
+      assert.equal(state.ndaChecked, false);
+      assert.equal(state.privacyChecked, false);
+      assert.equal(state.mktChecked, false);
+      assert.equal(state.bgStatus, 'pending');
+      assert.equal(state.ndaStatus, 'pending');
+      assert.equal(state.privacyStatus, 'pending');
+      assert.equal(state.mktStatus, '');
+
+      assert.ok(wovenRun.popupResult.pendingRequiredItems.some((txt) => /background check/i.test(txt)));
+      assert.ok(wovenRun.popupResult.pendingRequiredItems.some((txt) => /Non-Disclosure Agreement|NDA/i.test(txt)));
+      assert.ok(wovenRun.popupResult.pendingRequiredItems.some((txt) => /Privacy Notice/i.test(txt)));
+    } finally {
+      await wovenRun.cleanup();
+    }
+
+    // 2. Wave form
+    const waveRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/wave`, { waitForStoredCv: false });
+    try {
+      const state = await browser.cdp.evaluate(
+        waveRun.formSession,
+        `(() => {
+          const markStatus = (id) => {
+            const el = document.getElementById(id);
+            const lbl = el && el.closest('label');
+            return el.getAttribute('data-job-autofill-mark') || (lbl ? lbl.getAttribute('data-job-autofill-mark') : '') || '';
+          };
+          return {
+            bgChecked: document.getElementById('wave-bg').checked,
+            privacyOptChecked: document.getElementById('wave-privacy-opt').checked,
+            mktChecked: document.getElementById('wave-marketing').checked,
+            bgStatus: markStatus('wave-bg'),
+            privacyOptStatus: markStatus('wave-privacy-opt'),
+            mktStatus: markStatus('wave-marketing')
+          };
+        })()`
+      );
+      assert.equal(state.bgChecked, false);
+      assert.equal(state.privacyOptChecked, false);
+      assert.equal(state.mktChecked, false);
+      assert.equal(state.bgStatus, 'pending');
+      assert.equal(state.privacyOptStatus, 'review');
+      assert.equal(state.mktStatus, '');
+
+      assert.ok(waveRun.popupResult.pendingRequiredItems.some((txt) => /Background Check Declaration/i.test(txt)));
+      assert.ok(waveRun.popupResult.pendingReviewItems.some((txt) => /Candidate Privacy Notice/i.test(txt)));
+    } finally {
+      await waveRun.cleanup();
+    }
+
+    // 3. Sysdig form
+    const sysdigRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/sysdig`, { waitForStoredCv: false });
+    try {
+      const state = await browser.cdp.evaluate(
+        sysdigRun.formSession,
+        `(() => {
+          const markStatus = (id) => {
+            const el = document.getElementById(id);
+            const lbl = el && el.closest('label');
+            return el.getAttribute('data-job-autofill-mark') || (lbl ? lbl.getAttribute('data-job-autofill-mark') : '') || '';
+          };
+          return {
+            rtwChecked: document.getElementById('sysdig-rtw').checked,
+            bgIdChecked: document.getElementById('sysdig-bg-id').checked,
+            privacyChecked: document.getElementById('sysdig-privacy').checked,
+            mktChecked: document.getElementById('sysdig-marketing').checked,
+            rtwStatus: markStatus('sysdig-rtw'),
+            bgIdStatus: markStatus('sysdig-bg-id'),
+            privacyStatus: markStatus('sysdig-privacy'),
+            mktStatus: markStatus('sysdig-marketing')
+          };
+        })()`
+      );
+      assert.equal(state.rtwChecked, false);
+      assert.equal(state.bgIdChecked, false);
+      assert.equal(state.privacyChecked, false);
+      assert.equal(state.mktChecked, false);
+      assert.equal(state.rtwStatus, 'pending');
+      assert.equal(state.bgIdStatus, 'pending');
+      assert.equal(state.privacyStatus, 'pending');
+      assert.equal(state.mktStatus, '');
+
+      assert.ok(sysdigRun.popupResult.pendingRequiredItems.some((txt) => /Right to Work Notice/i.test(txt)));
+      assert.ok(sysdigRun.popupResult.pendingRequiredItems.some((txt) => /Background and Identity Verification/i.test(txt)));
+      assert.ok(sysdigRun.popupResult.pendingRequiredItems.some((txt) => /Privacy Notice/i.test(txt)));
+    } finally {
+      await sysdigRun.cleanup();
+    }
+  });
+
+  await t.test('Enabling autoCheckPrivacyConsent only checks pure privacy notices and never checks NDA, background, identity, or right-to-work declarations', async () => {
+    await setTestProfileStorage(browser, {
+      personal: {
+        firstName: 'Alex',
+        firstSurname: 'Garcia',
+        email: 'alex.garcia@example.com'
+      },
+      screening: {
+        authorizedToWork: 'yes',
+        autoCheckPrivacyConsent: true
+      }
+    });
+
+    const wovenRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/woven`, { waitForStoredCv: false });
+    try {
+      const state = await browser.cdp.evaluate(
+        wovenRun.formSession,
+        `({
+          name: document.getElementById('woven-name').value,
+          email: document.getElementById('woven-email').value,
+          bgChecked: document.getElementById('woven-bg').checked,
+          ndaChecked: document.getElementById('woven-nda').checked,
+          privacyChecked: document.getElementById('woven-privacy').checked,
+          mktChecked: document.getElementById('woven-marketing').checked
+        })`
+      );
+      assert.equal(state.name, 'Alex Garcia');
+      assert.equal(state.email, 'alex.garcia@example.com');
+      assert.equal(state.bgChecked, false);
+      assert.equal(state.ndaChecked, false);
+      assert.equal(state.privacyChecked, true);
+      assert.equal(state.mktChecked, false);
+    } finally {
+      await wovenRun.cleanup();
+    }
+
+    const waveRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/wave`, { waitForStoredCv: false });
+    try {
+      const state = await browser.cdp.evaluate(
+        waveRun.formSession,
+        `({
+          bgChecked: document.getElementById('wave-bg').checked,
+          privacyOptChecked: document.getElementById('wave-privacy-opt').checked,
+          mktChecked: document.getElementById('wave-marketing').checked
+        })`
+      );
+      assert.equal(state.bgChecked, false);
+      assert.equal(state.privacyOptChecked, true);
+      assert.equal(state.mktChecked, false);
+    } finally {
+      await waveRun.cleanup();
+    }
+
+    const sysdigRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/sysdig`, { waitForStoredCv: false });
+    try {
+      const state = await browser.cdp.evaluate(
+        sysdigRun.formSession,
+        `({
+          rtwChecked: document.getElementById('sysdig-rtw').checked,
+          bgIdChecked: document.getElementById('sysdig-bg-id').checked,
+          privacyChecked: document.getElementById('sysdig-privacy').checked,
+          mktChecked: document.getElementById('sysdig-marketing').checked
+        })`
+      );
+      assert.equal(state.rtwChecked, false);
+      assert.equal(state.bgIdChecked, false);
+      assert.equal(state.privacyChecked, true);
+      assert.equal(state.mktChecked, false);
+    } finally {
+      await sysdigRun.cleanup();
     }
   });
 });

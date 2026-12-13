@@ -353,10 +353,110 @@
     return false;
   }
 
+  function analyzeDeclarationContext(field, precomputedBlob, precomputedSem) {
+    const blob = precomputedBlob !== undefined ? precomputedBlob : buildSearchBlob(field);
+    const sem = precomputedSem !== undefined ? precomputedSem : toSemanticText(blob);
+    const type = ((field && field.type) || '').toLowerCase();
+    const tag = ((field && field.tagName) || '').toLowerCase();
+
+    const isMarketing = hasAny(blob, [
+      'newsletter', 'newsletters', 'marketing', 'promocion', 'promociones', 'promotional',
+      'comercial', 'comerciales',
+      'future opportunities', 'future job opportunities', 'future roles', 'future positions',
+      'futuras oportunidades', 'futuras ofertas', 'futuras vacantes', 'futuros procesos',
+      'talent community', 'talent pool', 'bolsa de empleo', 'alerts', 'alertas', 'job alerts',
+      'promotional communications', 'marketing communications', 'comunicaciones comerciales'
+    ]);
+
+    const isNonCompeteQuestion =
+      hasAny(blob, [
+        'non-compete', 'non compete', 'noncompete',
+        'non-solicitation', 'non solicitation', 'nonsolicitation',
+        'restrictive covenant', 'restrictive agreement',
+        'limit your ability to perform', 'prevent you from performing', 'prohibit you from working',
+        'pacto de no competencia', 'acuerdo de no competencia', 'clausula de no competencia',
+        'pacto de permanencia', 'exclusividad laboral', 'limitaciones contractuales'
+      ]) ||
+      (blob.includes('confidentiality') &&
+        !hasAny(blob, ['applicant nda', 'candidate nda', 'interview nda']) &&
+        hasAny(blob, [
+          'other agreement', 'limit your ability', 'bound by', 'subject to',
+          'former employer', 'previous employer', 'prior employer', 'do you have any'
+        ]));
+
+    const hasNdaOrConfidentiality =
+      /\b(?:nda|n\.d\.a(?!\w)|non[\s-]?disclosure|nondisclosure|confidentiality\s+(?:agreement|notice|policy|undertaking|terms|obligation)|confidential\s+information|secrecy\s+agreement|proprietary\s+information|invention\s+assignment|acuerdo\s+de\s+confidencialidad|pacto\s+de\s+confidencialidad|compromiso\s+de\s+confidencialidad|clausula\s+de\s+confidencialidad|aviso\s+de\s+confidencialidad|convenio\s+de\s+confidencialidad|acuerdo\s+de\s+no\s+divulgacion|no\s+divulgacion|informacion\s+confidencial)\b/.test(sem);
+
+    const hasBackgroundOrVetting =
+      /\b(?:background\s+(?:check|checks|screening|investigation|verification|report|inquiry|inquiries|history)|pre[\s-]?employment\s+(?:check|checks|screening|verification|background)|employment\s+screening|candidate\s+screening|consumer\s+report|investigative\s+consumer\s+report|fcra|criminal\s+(?:record|history|background|check|conviction)|convictions|felony|misdemeanor|police\s+(?:check|clearance)|sanctions\s+check|watchlist\s+check|security\s+clearance|drug\s+(?:test|screen|testing)|substance\s+(?:abuse|screening)|credit\s+check|reference\s+(?:check|checks)|vetting|foresee\s+(?:any\s+)?issues?|anticipate\s+(?:any\s+)?issues?|issues?\s+with\s+the\s+result|contingent\s+upon|conditional\s+upon|comprobacion\s+de\s+antecedentes|verificacion\s+de\s+antecedentes|chequeo\s+de\s+antecedentes|revision\s+de\s+antecedentes|control\s+de\s+antecedentes|investigacion\s+de\s+antecedentes|estudio\s+de\s+antecedentes|informe\s+de\s+antecedentes|antecedentes\s+(?:penales|laborales|judiciales|criminales|policiales)|certificado\s+de\s+antecedentes|verificacion\s+previa|comprobacion\s+previa|prueba\s+de\s+drogas|control\s+de\s+drogas|analisis\s+toxicologico|comprobacion\s+de\s+referencias|verificacion\s+de\s+referencias|verificacion\s+crediticia|preve\w*\s+(?:algun\s+|ningun\s+)?problema|ningun\s+(?:problema|inconveniente)\s+con\s+el\s+resultado|sin\s+(?:problemas|inconvenientes)\s+con\s+el\s+resultado|anticipa\w*\s+(?:algun\s+)?problema|supeditad\w*\s+a|condicionad\w*\s+a)\b/.test(sem);
+
+    const hasIdentityVerification =
+      /\b(?:identity\s+(?:verification|check|checks|screening)|verify\s+(?:your|my)\s+identity|verification\s+of\s+(?:your\s+)?identity|confirm\s+(?:your|my)\s+identity|proof\s+of\s+identity|id\s+(?:verification|check)|government[\s-]issued\s+id|photo\s+id|biometric\w*|verificacion\s+de\s+(?:la\s+)?identidad|comprobacion\s+de\s+(?:la\s+)?identidad|chequeo\s+de\s+identidad|control\s+de\s+identidad|verificar\s+(?:tu|su|mi)\s+identidad|acreditar\s+(?:tu|su|mi)\s+identidad|confirmar\s+(?:tu|su|mi)\s+identidad|documento\s+de\s+identidad|prueba\s+de\s+identidad|identidad\s+y\s+antecedentes|antecedentes\s+e\s+identidad)\b/.test(sem);
+
+    const hasRightToWork =
+      /\b(?:right\s+to\s+work|work\s+authori[sz]ation|employment\s+authori[sz]ation|employment\s+eligibility|legal\s+right\s+to\s+work|eligibility\s+to\s+work|authorized\s+to\s+work|authorised\s+to\s+work|permission\s+to\s+work|work\s+permit|e\s+verify|i\s+9|derecho\s+(?:legal\s+)?a\s+trabajar|autorizacion\s+(?:de|para)\s+trabajar|autorizacion\s+laboral|elegibilidad\s+(?:laboral|para\s+trabajar)|habilitad\w*\s+para\s+trabajar|permiso\s+(?:de|para)\s+trabajar|situacion\s+migratoria)\b/.test(sem);
+
+    const hasAttestationOrConduct =
+      /\b(?:true\s+and\s+accurate|true\s+and\s+complete|accurate\s+and\s+complete|false\s+information|misrepresentation|perjury|code\s+of\s+conduct|conflict\s+of\s+interest|anti\s+bribery|anti\s+corruption|veraz\s+y\s+completa|veridica|cierta\s+y\s+exacta|informacion\s+falsa|bajo\s+juramento|codigo\s+de\s+conducta|conflicto\s+de\s+interes\w*|anticorrupcion)\b/.test(sem);
+
+    const hasTermsDeclaration =
+      /\b(?:terms\s+(?:and\s+conditions|of\s+(?:use|service|application|employment))|terminos\s+(?:y\s+condiciones|de\s+uso)|condiciones\s+(?:de\s+uso|generales))\b/.test(sem);
+
+    const isNoticeOrAcknowledgementPrompt =
+      /\b(?:acknowledge|acknowledgement|acknowledgment|notice|declaration|undertake|understand\s+and\s+agree|have\s+read|reconozco|reconocimiento|aviso|declaracion|he\s+leido|acepto\s+el\s+aviso|manifiesto\s+que\s+comprendo)\b/.test(sem) &&
+      !/\b(?:are\s+you|do\s+you|can\s+you|will\s+you|have\s+you|estas|tienes|puedes|requieres|necesitas|cuentas\s+con|posees)\b/.test(sem);
+
+    const isNonPrivacyDeclaration =
+      hasNdaOrConfidentiality ||
+      hasBackgroundOrVetting ||
+      hasIdentityVerification ||
+      hasRightToWork ||
+      hasAttestationOrConduct;
+
+    const isProtectedNoticeChoice =
+      (hasNdaOrConfidentiality && !isNonCompeteQuestion) ||
+      hasBackgroundOrVetting ||
+      hasIdentityVerification ||
+      hasAttestationOrConduct ||
+      (hasRightToWork && isNoticeOrAcknowledgementPrompt);
+
+    const hasExplicitPrivacyCue =
+      /\b(?:privacy|privacidad|gdpr|rgpd|lopd|lopdgdd|ccpa|data\s+protection|proteccion\s+de\s+datos|politica\s+de\s+datos|personal\s+data|datos\s+personales|tratamiento\s+de\s+(?:mis\s+|sus\s+|los\s+)?datos)\b/.test(sem);
+
+    const isChoiceLike =
+      type === 'checkbox' ||
+      type === 'radio' ||
+      tag === 'select' ||
+      Boolean(field && field.isCustomSelect) ||
+      Boolean(field && field.isCheckboxGroup);
+
+    const isDeclaration =
+      isChoiceLike &&
+      !isMarketing &&
+      (hasExplicitPrivacyCue ||
+        hasTermsDeclaration ||
+        isProtectedNoticeChoice ||
+        (hasRightToWork && type === 'checkbox'));
+
+    return {
+      isMarketing,
+      isNonCompeteQuestion,
+      isNonPrivacyDeclaration,
+      isProtectedNoticeChoice,
+      hasExplicitPrivacyCue,
+      isDeclaration
+    };
+  }
+
+  function isDeclarationField(field) {
+    return analyzeDeclarationContext(field).isDeclaration;
+  }
+
   function classifyFieldRaw(field) {
     const type = (field.type || '').toLowerCase();
     const tag = (field.tagName || '').toLowerCase();
     const blob = buildSearchBlob(field);
+    const sem = toSemanticText(blob);
     const ac = normalizeText(field.autocomplete || '');
     const autoId = normalizeText(field.dataAutomationId || '');
 
@@ -370,24 +470,13 @@
       return null;
     }
 
-    // 1. Privacy / GDPR / Accuracy consent (checkboxes, and selects/radios when unambiguous)
-    const isMarketingCheckbox = hasAny(blob, [
-      'newsletter', 'marketing', 'promocion', 'comercial',
-      'future opportunities', 'future job opportunities', 'future roles', 'future positions',
-      'futuras oportunidades', 'futuras ofertas', 'futuras vacantes', 'futuros procesos',
-      'talent community', 'alerts', 'alertas', 'job alerts'
-    ]);
+    // 1. Privacy / GDPR / Data Protection consent (never marketing, NDA, background, identity, right-to-work, or attestations)
+    const decl = analyzeDeclarationContext(field, blob, sem);
     if (type === 'checkbox') {
-      if (isMarketingCheckbox) {
+      if (decl.isMarketing || decl.isNonPrivacyDeclaration) {
         return null;
       }
-      if (
-        hasAny(blob, [
-          'privacy', 'privacidad', 'gdpr', 'rgpd', 'data protection', 'proteccion de datos',
-          'terms', 'terminos', 'condiciones', 'consent', 'consiento', 'acepto', 'i agree',
-          'acknowledge', 'politica de datos'
-        ])
-      ) {
+      if (decl.hasExplicitPrivacyCue) {
         return 'privacyConsent';
       }
       if (hasAny(blob, [
@@ -405,16 +494,14 @@
       return 'customCheck';
     }
 
-    if (
-      !isMarketingCheckbox &&
-      (tag === 'select' || field.isCustomSelect || type === 'radio') &&
-      hasAny(blob, [
-        'privacy', 'privacidad', 'gdpr', 'rgpd', 'data protection', 'proteccion de datos',
-        'privacy policy', 'politica de privacidad', 'politica de datos',
-        'certify that', 'true and accurate', 'terms and conditions', 'terminos y condiciones'
-      ])
-    ) {
-      return 'privacyConsent';
+    const isChoiceControl = tag === 'select' || field.isCustomSelect || type === 'radio' || Boolean(field.isCheckboxGroup);
+    if (isChoiceControl) {
+      if (decl.isMarketing || decl.isProtectedNoticeChoice) {
+        return null;
+      }
+      if (!decl.isNonPrivacyDeclaration && decl.hasExplicitPrivacyCue) {
+        return 'privacyConsent';
+      }
     }
 
     // 2. Email
@@ -572,7 +659,6 @@
     }
 
     // 6. Screening, Legal & EEO questions
-    const sem = toSemanticText(blob);
     if (isNonBooleanWorkAuthPrompt(sem, field)) {
       return 'customCheck';
     }
@@ -3212,6 +3298,7 @@
     normalizeText,
     detectLanguage,
     buildSearchBlob,
+    isDeclarationField,
     formatPhone,
     classifyFieldRaw,
     classifyFileInput,
