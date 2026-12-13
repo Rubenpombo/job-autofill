@@ -21,7 +21,7 @@ Extension Manifest V3 para Chrome y Brave que rellena formularios de empleo en e
 ## Por que usarla
 
 <p align="center">
-  <img src="docs/use-case.png" alt="Caso de uso tipico: en lugar de escribir los mismos datos en cada portal de empleo, pulsas Alt+Shift+F y la extension rellena el formulario en local, marcando en verde lo completado y en ambar lo que debes revisar antes de enviar" width="860">
+  <img src="docs/use-case.png" alt="Antes y despues de usar Job Autofill Local: el parser del ATS pierde el segundo apellido, corta el prefijo del telefono, deja vacio el historial laboral y omite visado o idiomas; al pulsar Alt+Shift+F la extension repara y rellena en verde en local y marca en ambar lo que debes revisar" width="860">
 </p>
 
 Subes tu PDF a Workday o Greenhouse esperando que rellene el formulario por ti. Cinco segundos despues, ya estas corrigiendo tu propio nombre. Tu segundo apellido ha desaparecido o ha caido en Middle Name, el telefono ha perdido el prefijo o se ha cortado en nueve digitos, LinkedIn se ha quedado sin `https://` y el historial laboral ha vuelto en blanco.
