@@ -572,6 +572,145 @@
   }
 
   /**
+   * Analyzes whether a location, country, or nationality/citizenship field asks
+   * a compound question (missing part of the answer, e.g. country + time zone),
+   * a conditional question (unresolved prerequisite or fallback instruction such
+   * as "put n/a if..."), a non-primary/dual question, or a yes/no status check.
+   */
+  function analyzeGeoIdentityContext(field, precomputedBlob, precomputedSem) {
+    const f = field || {};
+    const blob = precomputedBlob !== undefined ? precomputedBlob : buildSearchBlob(f);
+    const sem = precomputedSem !== undefined ? precomputedSem : toSemanticText(blob);
+    const ownHumanRaw =
+      [f.label, f.ariaLabel, f.placeholder, f.title].filter(Boolean).join(' ') ||
+      f.groupLabel ||
+      '';
+    const ownHumanAscii = ownHumanRaw
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    const ownHumanLower = ownHumanAscii.toLowerCase();
+    const humanSem = toSemanticText(ownHumanRaw) || sem;
+
+    const opts = getNormalizedOptions(f);
+    const isYesNoOptions =
+      opts.length >= 2 &&
+      opts.every((o) => {
+        const t = o.text || o.value;
+        return /^(?:yes|no|si|true|false|unsure|not sure|prefer not to say|decline|n a|select.*|choose.*|selecciona.*|elige.*)$/.test(t);
+      }) &&
+      opts.some((o) => /^(?:yes|si|true)$/.test(o.text || o.value)) &&
+      opts.some((o) => /^(?:no|false)$/.test(o.text || o.value));
+
+    const startsWithYesNoAux =
+      /^(?:are\s+you|do\s+you|did\s+you|have\s+you|will\s+you|can\s+you|would\s+you|is\s+your|is\s+[a-z]+\s+your|eres|estas|tienes|posees|cuentas\s+con|resides|vives|es\s+tu|es\s+su)\b/.test(
+        humanSem
+      );
+    const hasOpenWhCue =
+      /\b(?:what|which|where|specify|indicate|select|choose|state|enter|provide|cual|cuales|que|donde|especifica|indica|selecciona|elige|escribe|introduce)\b/.test(
+        humanSem
+      );
+    const isBooleanQuestion = isYesNoOptions || (startsWithYesNoAux && !hasOpenWhCue);
+
+    const hasEnglishConditionalClause =
+      /\bif\s+(?:you|not|applicable|so|yes|no|answered|selected|different|outside|other|the\s+answer|this\s+is|it\s+is)\b/.test(
+        humanSem
+      ) ||
+      /\b(?:only\s+if|unless|except\s+if|provided\s+that|assuming\s+you|should\s+you)\b/.test(humanSem) ||
+      /(?:^|[,.;:(])\s*if\b/.test(ownHumanLower);
+
+    const hasSpanishConditionalClause =
+      /\bsi\s+(?:no\b|eres\b|tienes\b|estas\b|resides\b|vives\b|trabajas\b|cuentas\b|posees\b|requieres\b|necesitas\b|aplica\b|respondiste\b|contestaste\b|seleccionaste\b|la\s+respuesta\b|es\s+asi\b|es\s+diferente\b|es\s+distint[oa]\b)/.test(
+        humanSem
+      ) ||
+      /\b(?:solo\s+si|a\s+menos\s+que|salvo\s+que|excepto\s+si|siempre\s+que|en\s+caso\s+de\s+(?:no\b|ser\b|tener\b|que\b|aplicar\b|responder\b|contestar\b|ser\s+necesario)|en\s+caso\s+afirmativo|en\s+caso\s+negativo|en\s+caso\s+contrario)\b/.test(
+        humanSem
+      ) ||
+      /(?:^|[,.;:(])\s*si\b(?!\s*\/\s*no\b)/.test(ownHumanLower);
+
+    const hasConditionalFallbackInstruction =
+      /\bn\s*\/\s*a\b/i.test(ownHumanRaw) ||
+      /\b(?:put|write|enter|type|input|state|indicate|specify|insert|fill|mark|select|choose|pon|escribe|indica|introduce|anota|senala)\s+(?:n\s+a|none|not\s+applicable|no\s+aplica|ningun[oa]?)\b/.test(
+        humanSem
+      ) ||
+      /\b(?:leave\s+blank|leave\s+empty|dejar\s+en\s+blanco|dejar\s+vacio)\b/.test(humanSem) ||
+      /\b(?:n\s+a|not\s+applicable|no\s+aplica)\s+(?:if|when|for|unless|si|cuando|para|salvo)\b/.test(humanSem);
+
+    const hasNonPrimaryOrRestrictedAudienceCue =
+      /\b(?:non[\s-]?eu|non[\s-]?eea|non[\s-]?us|no\s+comunitario\w*|outside\s+(?:the\s+)?(?:eu|eea|us|uk|spain|europe)|fuera\s+de\s+(?:la\s+ue|espana|europa)|second\s+(?:nationality|citizenship)|other\s+(?:nationality|citizenship)|additional\s+(?:nationality|citizenship)|dual\s+(?:nationality|citizenship)|segunda\s+(?:nacionalidad|ciudadania)|otra\s+(?:nacionalidad|ciudadania)|doble\s+(?:nacionalidad|ciudadania)|previous\s+country|former\s+(?:nationality|citizenship|country)|pais\s+(?:de\s+residencia\s+)?anterior)\b/.test(
+        humanSem
+      );
+
+    const isConditional =
+      hasEnglishConditionalClause ||
+      hasSpanishConditionalClause ||
+      hasConditionalFallbackInstruction ||
+      hasNonPrimaryOrRestrictedAudienceCue;
+
+    const hasTimeZoneCue =
+      /\b(?:time\s*zones?|timezones?|utc(?:\s*offset)?|gmt(?:\s*offset)?|time\s+difference|zonas?\s+horarias?|husos?\s+horarios?|franjas?\s+horarias?|diferencias?\s+horarias?)\b/.test(
+        humanSem
+      );
+
+    const hasIdentityDocOrVisaCue =
+      /\b(?:passports?|pasaportes?|national\s+id|id\s+number|dni|nie|nif|ssn|tax\s+(?:id|residen\w*|number)|numero\s+de\s+(?:pasaporte|identidad|documento)|visas?|visados?|work\s+permits?|permisos?\s+de\s+(?:trabajo|residencia)|immigr\w*|migratori\w*|residency\s+status|estatus\s+(?:migratorio|de\s+residencia)|situacion\s+(?:migratoria|de\s+residencia))\b/.test(
+        humanSem
+      );
+
+    const hasExtraUnstoredGeoCue =
+      /\b(?:how\s+long|since\s+when|years?\s+(?:of\s+)?residen\w*|months?\s+(?:of\s+)?residen\w*|desde\s+cuando|cuanto\s+tiempo|anos\s+de\s+residencia|date\s+of\s+birth|birth\s*date|fecha\s+de\s+nacimiento|relocat\w*|reubic\w*|notice\s+period|preaviso|start\s+date|fecha\s+de\s+incorporacion|availability|disponibilidad|salary|salario|compensacion|languages?\s+spoken|idiomas?\s+que\s+hablas|working\s+hours|horario\s+(?:de\s+trabajo|laboral)|nearest\s+(?:airport|hub|office)|aeropuerto\s+mas\s+cercano)\b/.test(
+        humanSem
+      );
+
+    const mixesNationalityAndCountry =
+      (/\b(?:nationality|citizenship|nacionalidad|ciudadania)\b/.test(humanSem) &&
+        /\b(?:country\s+of\s+residence|current\s+country|country\s+where\s+you\s+(?:live|reside|are\s+based)|pais\s+de\s+residencia|pais\s+actual|pais\s+donde\s+(?:vives|resides))\b/.test(
+          humanSem
+        )) ||
+      /\b(?:nationality|citizenship|nacionalidad|ciudadania)\s+(?:and|y|e|plus|mas)\s+(?:country|pais)(?!\s+(?:of|de)\s+(?:nationality|citizenship|nacionalidad|ciudadania))\b/.test(
+        humanSem
+      ) ||
+      /\b(?:country|pais)(?:\s+of\s+residence|\s+de\s+residencia)?\s+(?:and|y|e|plus|mas)\s+(?:nationality|citizenship|nacionalidad|ciudadania)\b/.test(
+        humanSem
+      ) ||
+      /\b(?:nationality|citizenship|nacionalidad|ciudadania)\s*[&+,/]\s*(?:country|pais)(?!\s+(?:of|de)\s+(?:nationality|citizenship|nacionalidad|ciudadania))\b/i.test(
+        ownHumanAscii
+      ) ||
+      /\b(?:country|pais)(?:\s+of\s+residence|\s+de\s+residencia)?\s*[&+,/]\s*(?:nationality|citizenship|nacionalidad|ciudadania)\b/i.test(
+        ownHumanAscii
+      );
+
+    const coordinatesCountryWithOtherConcept =
+      /\b(?:country|countries|pais|paises)(?:\s+of\s+(?:residence|origin|birth)|\s+de\s+(?:residencia|origen|nacimiento))?\s*(?:and\/or|and|&|\+|y\/o|y|e|as\s+well\s+as|along\s+with|asi\s+como|junto\s+con|\/)\s+(?!(?:region|regions|territory|territories|area|areas|regiones|territorio|territorios|or\s+region|o\s+region|click|press|submit|save|continue|proceed|confirm|verify|ensure|make|wait|then|pulsa|haz|guarda|continua|confirma|verifica|asegurate|luego)\b)[a-z]/i.test(
+        ownHumanAscii
+      );
+
+    const coordinatesNationalityWithOtherConcept =
+      /\b(?:nationality|nationalities|citizenship|citizenships|nacionalidad|nacionalidades|ciudadania|ciudadanias)\s*(?:and\/or|and|&|\+|y\/o|y|e|as\s+well\s+as|along\s+with|asi\s+como|junto\s+con|\/)\s+(?!(?:nationality|nationalities|citizenship|citizenships|nacionalidad|nacionalidades|ciudadania|ciudadanias|or\s+citizenship|o\s+ciudadania|(?:country|pais)\s+(?:of|de)\s+(?:nationality|citizenship|nacionalidad|ciudadania)|click|press|submit|save|continue|proceed|confirm|verify|ensure|make|wait|then|pulsa|haz|guarda|continua|confirma|verifica|asegurate|luego)\b)[a-z]/i.test(
+        ownHumanAscii
+      );
+
+    const isCompoundCityAndCountry =
+      /\b(?:city|ciudad)\s*(?:and|&|\+|y|e|\/|,)\s*(?:country|pais)\b/i.test(ownHumanAscii) ||
+      /\b(?:country|pais)\s*(?:and|&|\+|y|e|\/|,)\s*(?:city|ciudad)\b/i.test(ownHumanAscii);
+
+    const hasUnsupportedCompoundCue =
+      hasTimeZoneCue ||
+      hasIdentityDocOrVisaCue ||
+      hasExtraUnstoredGeoCue ||
+      mixesNationalityAndCountry ||
+      coordinatesNationalityWithOtherConcept ||
+      (coordinatesCountryWithOtherConcept && !isCompoundCityAndCountry);
+
+    return {
+      isBooleanQuestion,
+      isConditional,
+      isCompoundCityAndCountry,
+      hasUnsupportedCompoundCue,
+      shouldLeaveForReview: isBooleanQuestion || isConditional || hasUnsupportedCompoundCue
+    };
+  }
+
+  /**
    * Analyzes whether a field asks for the candidate's own name vs. pronunciation,
    * a third-party/referrer name, a conditional/former/alternate name, or a non-person entity.
    */
@@ -1265,15 +1404,17 @@
     }
 
     // 8. Location / Residence fields (all granularities)
+    const geoCtx = analyzeGeoIdentityContext(field, blob, sem);
+
     if (hasAny(blob, ['nationality', 'citizenship', 'nacionalidad', 'ciudadania'])) {
-      return 'nationality';
+      return geoCtx.shouldLeaveForReview ? 'customCheck' : 'nationality';
     }
     if (
       ac === 'postal-code' ||
       autoId.includes('postalcode') ||
       hasAny(blob, ['postal code', 'zip code', 'zipcode', /\bzip\b/, 'codigo postal', /\bcp\b/])
     ) {
-      return 'postalCode';
+      return geoCtx.isConditional || geoCtx.isBooleanQuestion ? 'customCheck' : 'postalCode';
     }
     if (
       autoId.includes('streettype') ||
@@ -1295,14 +1436,14 @@
         'street abbreviation'
       ])
     ) {
-      return 'streetType';
+      return geoCtx.isConditional || geoCtx.isBooleanQuestion ? 'customCheck' : 'streetType';
     }
     if (
       ac === 'address-line2' ||
       autoId.includes('addressline2') ||
       hasAny(blob, ['address line 2', 'apartment', 'suite', 'piso', 'puerta', 'escalera'])
     ) {
-      return 'addressLine2';
+      return geoCtx.isConditional || geoCtx.isBooleanQuestion ? 'customCheck' : 'addressLine2';
     }
     if (
       ac === 'street-address' ||
@@ -1319,11 +1460,17 @@
         'name of street', 'name of the street', 'name of road', 'name of the road'
       ])
     ) {
-      return 'address';
+      return geoCtx.isConditional || geoCtx.isBooleanQuestion ? 'customCheck' : 'address';
     }
     if (tag !== 'textarea') {
       if (isTargetJobLocationPrompt(sem)) {
         return 'customCheck';
+      }
+      if (geoCtx.shouldLeaveForReview) {
+        return 'customCheck';
+      }
+      if (geoCtx.isCompoundCityAndCountry) {
+        return 'location';
       }
       if (hasAny(blob, ['comunidad autonoma', 'autonomous community', 'autonomous region'])) {
         return 'autonomousCommunity';
@@ -1375,7 +1522,7 @@
       ) {
         return 'location';
       }
-    } else if (hasAny(blob, ['direccion', 'domicilio'])) {
+    } else if (hasAny(blob, ['direccion', 'domicilio']) && !geoCtx.isConditional && !geoCtx.isBooleanQuestion) {
       return 'address';
     }
 
@@ -2987,6 +3134,18 @@
       case 'addressLine2':
         return { kind, value: l.addressLine2 || '' };
       case 'location': {
+        const geoCtx = analyzeGeoIdentityContext(field, blob);
+        if (geoCtx.isCompoundCityAndCountry) {
+          if (!effectiveCity || !effectiveCountry) {
+            return { kind, value: '', optionCandidates: [] };
+          }
+          const cityCountry = [effectiveCity, effectiveCountry].join(', ');
+          return {
+            kind,
+            value: cityCountry,
+            optionCandidates: [cityCountry]
+          };
+        }
         const parts = [];
         if (l.city) parts.push(l.city);
         if (l.state && normalizeText(l.state) !== normalizeText(l.city)) parts.push(l.state);
@@ -3702,6 +3861,7 @@
     isLanguageSubfieldCandidate,
     analyzeWorkAuthSpecificity,
     analyzeFormWorkAuthContext,
+    analyzeGeoIdentityContext,
     resolveFormClassifications,
     resolveFieldValue,
     pickBestOption,

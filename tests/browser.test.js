@@ -2247,3 +2247,180 @@ test('Browser regression: generic work auth and sponsorship are not applied to u
     await genRun.cleanup();
   }
 });
+
+const GRAFANA_COMPOUND_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Grafana Labs (Local Copy)</title></head>
+<body>
+  <form id="application-form">
+    <div class="field"><label for="gf-first">First Name *</label><input id="gf-first" name="first_name" type="text" required></div>
+    <div class="field"><label for="gf-last">Last Name *</label><input id="gf-last" name="last_name" type="text" required></div>
+    <div class="field"><label for="gf-email">Email *</label><input id="gf-email" name="email" type="email" required></div>
+    <div class="field">
+      <label for="gf-country-tz">What country and time zone are you based in? *</label>
+      <input id="gf-country-tz" name="question_20963385004" type="text" required>
+    </div>
+    <div class="field">
+      <label for="gf-simple-country">Country *</label>
+      <input id="gf-simple-country" name="country" type="text" required>
+    </div>
+  </form>
+</body>
+</html>`;
+
+const AFFIRM_CONDITIONAL_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Affirm (Local Copy)</title></head>
+<body>
+  <form id="application-form">
+    <div class="field"><label for="af-first">First Name *</label><input id="af-first" name="first_name" type="text" required></div>
+    <div class="field"><label for="af-last">Last Name *</label><input id="af-last" name="last_name" type="text" required></div>
+    <div class="field"><label for="af-email">Email *</label><input id="af-email" name="email" type="email" required></div>
+    <div class="field">
+      <label for="af-res-country">This role does require someone to work remotely from Spain. What is your current country of residence? *</label>
+      <input id="af-res-country" name="question_33252095003" type="text" required>
+    </div>
+    <div class="field">
+      <label for="af-eu-citizen">Are you an EU citizen (a citizen of European Union Member State)? *</label>
+      <select id="af-eu-citizen" name="question_33252097003" required>
+        <option value="">Select...</option>
+        <option value="1">Yes</option>
+        <option value="0">No</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="af-cond-citizenship">If you are not an EU citizen, what is your citizenship? (put n/a if you are a EU citizen) *</label>
+      <input id="af-cond-citizenship" name="question_33252098003" type="text" required>
+    </div>
+    <div class="field">
+      <label for="af-simple-nationality">Nationality *</label>
+      <input id="af-simple-nationality" name="nationality" type="text" required>
+    </div>
+  </form>
+</body>
+</html>`;
+
+const ES_SIMPLE_VS_COMPOUND_HTML = `<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Solicitud - Campos compuestos y simples (ES)</title></head>
+<body>
+  <form id="application-form">
+    <div class="field"><label for="es-c-name">Nombre completo *</label><input id="es-c-name" name="name" type="text" required></div>
+    <div class="field"><label for="es-c-tz">¿En qué país y zona horaria te encuentras? *</label><input id="es-c-tz" name="country_tz" type="text" required></div>
+    <div class="field"><label for="es-c-cond">Si no eres ciudadano de la UE, ¿cuál es tu nacionalidad? (indica N/A si eres ciudadano de la UE) *</label><input id="es-c-cond" name="cond_nat" type="text" required></div>
+    <div class="field"><label for="es-c-country">País de residencia *</label><input id="es-c-country" name="country_es" type="text" required></div>
+    <div class="field"><label for="es-c-nat">Nacionalidad *</label><input id="es-c-nat" name="nationality_es" type="text" required></div>
+  </form>
+</body>
+</html>`;
+
+test('Browser regression: compound country+timezone and conditional EU citizenship leave pending without marking filled while simple country/nationality still fill (EN/ES)', async (t) => {
+  const server = await createFixtureServer({
+    '/grafana-tz': GRAFANA_COMPOUND_HTML,
+    '/affirm-eu': AFFIRM_CONDITIONAL_HTML,
+    '/es-compound': ES_SIMPLE_VS_COMPOUND_HTML
+  });
+  const browser = await launchExtensionBrowser();
+
+  t.after(async () => {
+    await browser.close().catch(() => {});
+    await server.close().catch(() => {});
+  });
+
+  await setTestProfileStorage(browser, {
+    personal: {
+      firstName: 'Alex',
+      firstSurname: 'Garcia',
+      email: 'alex.garcia@example.com'
+    },
+    location: {
+      countryEn: 'Spain',
+      countryEs: 'España',
+      countryIso: 'ES',
+      nationalityEn: 'Spanish',
+      nationalityEs: 'Española'
+    }
+  });
+
+  // 1. Grafana Labs: compound "What country and time zone are you based in?" stays empty/pending, simple Country fills "Spain"
+  const gfRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/grafana-tz`, { waitForStoredCv: false });
+  try {
+    const s = await browser.cdp.evaluate(
+      gfRun.formSession,
+      `({
+        first: document.getElementById('gf-first').value,
+        countryTz: document.getElementById('gf-country-tz').value,
+        countryTzMark: document.getElementById('gf-country-tz').getAttribute('data-job-autofill-mark') || '',
+        simpleCountry: document.getElementById('gf-simple-country').value,
+        simpleCountryMark: document.getElementById('gf-simple-country').getAttribute('data-job-autofill-mark') || ''
+      })`
+    );
+    assert.equal(s.first, 'Alex');
+    assert.equal(s.countryTz, '');
+    assert.equal(s.countryTzMark, 'pending');
+    assert.equal(s.simpleCountry, 'Spain');
+    assert.equal(s.simpleCountryMark, 'filled');
+    assert.ok(gfRun.popupResult.pendingRequiredItems.some((txt) => /country and time zone/i.test(txt)));
+  } finally {
+    await gfRun.cleanup();
+  }
+
+  // 2. Affirm: conditional EU citizenship stays empty/pending, EU citizen stays pending, simple country/nationality fill
+  const afRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/affirm-eu`, { waitForStoredCv: false });
+  try {
+    const s = await browser.cdp.evaluate(
+      afRun.formSession,
+      `({
+        resCountry: document.getElementById('af-res-country').value,
+        resCountryMark: document.getElementById('af-res-country').getAttribute('data-job-autofill-mark') || '',
+        euCitizen: document.getElementById('af-eu-citizen').value,
+        euCitizenMark: document.getElementById('af-eu-citizen').getAttribute('data-job-autofill-mark') || '',
+        condCit: document.getElementById('af-cond-citizenship').value,
+        condCitMark: document.getElementById('af-cond-citizenship').getAttribute('data-job-autofill-mark') || '',
+        simpleNat: document.getElementById('af-simple-nationality').value,
+        simpleNatMark: document.getElementById('af-simple-nationality').getAttribute('data-job-autofill-mark') || ''
+      })`
+    );
+    assert.equal(s.resCountry, 'Spain');
+    assert.equal(s.resCountryMark, 'filled');
+    assert.equal(s.euCitizen, '');
+    assert.equal(s.euCitizenMark, 'pending');
+    assert.equal(s.condCit, '');
+    assert.equal(s.condCitMark, 'pending');
+    assert.equal(s.simpleNat, 'Spanish');
+    assert.equal(s.simpleNatMark, 'filled');
+    assert.ok(afRun.popupResult.pendingRequiredItems.some((txt) => /not an EU citizen/i.test(txt)));
+  } finally {
+    await afRun.cleanup();
+  }
+
+  // 3. Spanish equivalents: compound & conditional stay pending while País de residencia & Nacionalidad fill
+  const esRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/es-compound`, { waitForStoredCv: false });
+  try {
+    const s = await browser.cdp.evaluate(
+      esRun.formSession,
+      `({
+        name: document.getElementById('es-c-name').value,
+        tz: document.getElementById('es-c-tz').value,
+        tzMark: document.getElementById('es-c-tz').getAttribute('data-job-autofill-mark') || '',
+        cond: document.getElementById('es-c-cond').value,
+        condMark: document.getElementById('es-c-cond').getAttribute('data-job-autofill-mark') || '',
+        country: document.getElementById('es-c-country').value,
+        countryMark: document.getElementById('es-c-country').getAttribute('data-job-autofill-mark') || '',
+        nat: document.getElementById('es-c-nat').value,
+        natMark: document.getElementById('es-c-nat').getAttribute('data-job-autofill-mark') || ''
+      })`
+    );
+    assert.equal(s.name, 'Alex Garcia');
+    assert.equal(s.tz, '');
+    assert.equal(s.tzMark, 'pending');
+    assert.equal(s.cond, '');
+    assert.equal(s.condMark, 'pending');
+    assert.equal(s.country, 'España');
+    assert.equal(s.countryMark, 'filled');
+    assert.equal(s.nat, 'Española');
+    assert.equal(s.natMark, 'filled');
+  } finally {
+    await esRun.cleanup();
+  }
+});

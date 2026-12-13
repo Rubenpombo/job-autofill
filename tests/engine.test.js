@@ -3440,3 +3440,142 @@ test('Country/condition-scoped work auth and sponsorship stay unanswered without
     assert.equal(engine.pickOptionForResolved(field.options, res).value, expected);
   }
 });
+
+test('Compound and conditional country/nationality/location prompts leave unresolved fields empty (EN/ES)', () => {
+  const spainOnlyProfile = normalizeProfile({
+    personal: { firstName: 'Alex', firstSurname: 'García', email: 'alex.garcia@example.com' },
+    location: {
+      countryEn: 'Spain',
+      countryEs: 'España',
+      countryIso: 'ES',
+      nationalityEn: 'Spanish',
+      nationalityEs: 'Española'
+    }
+  });
+
+  // 1. Reported Grafana & Affirm prompts + EN/ES compound & conditional siblings must NOT auto-fill
+  const unresolvedPrompts = [
+    // Grafana Labs compound country + time zone & siblings
+    { tagName: 'input', type: 'text', label: 'What country and time zone are you based in?' },
+    { tagName: 'input', type: 'text', label: 'What country and timezone are you located in?' },
+    { tagName: 'input', type: 'text', label: 'Country & Timezone' },
+    { tagName: 'input', type: 'text', label: 'Country / Time zone' },
+    { tagName: 'input', type: 'text', label: 'Current location and UTC offset' },
+    { tagName: 'input', type: 'text', label: 'City, country, and time zone' },
+    { tagName: 'input', type: 'text', label: '¿En qué país y zona horaria te encuentras?' },
+    { tagName: 'input', type: 'text', label: 'País y huso horario' },
+    { tagName: 'input', type: 'text', label: 'Ubicación actual y franja horaria' },
+    // Compound nationality/country + extra unstored data or mixed fields
+    { tagName: 'input', type: 'text', label: 'What is your nationality and country of residence?' },
+    { tagName: 'input', type: 'text', label: 'Nacionalidad y país de residencia' },
+    { tagName: 'input', type: 'text', label: 'Citizenship and passport number' },
+    { tagName: 'input', type: 'text', label: 'Nacionalidad y número de pasaporte' },
+    { tagName: 'input', type: 'text', label: 'Country of residence and visa status' },
+    { tagName: 'input', type: 'text', label: 'Nationality and date of birth' },
+    // Affirm conditional EU citizenship & siblings (EN/ES)
+    {
+      tagName: 'select',
+      label: 'Are you an EU citizen (a citizen of European Union Member State)?',
+      options: [{ value: '1', text: 'Yes' }, { value: '0', text: 'No' }]
+    },
+    {
+      tagName: 'input',
+      type: 'text',
+      label: 'If you are not an EU citizen, what is your citizenship? (put n/a if you are a EU citizen)'
+    },
+    {
+      tagName: 'input',
+      type: 'text',
+      label: 'If you are not a US citizen, what is your citizenship?'
+    },
+    {
+      tagName: 'select',
+      label: 'Unless you are an EU citizen, please select your nationality'
+    },
+    {
+      tagName: 'input',
+      type: 'text',
+      label: 'Non-EU citizens: what is your citizenship? (write N/A for EU citizens)'
+    },
+    {
+      tagName: 'input',
+      type: 'text',
+      label: 'Country of residence (if outside the EU)'
+    },
+    {
+      tagName: 'input',
+      type: 'text',
+      label: 'Si no eres ciudadano de la UE, ¿cuál es tu nacionalidad? (indica N/A si eres ciudadano de la UE)'
+    },
+    {
+      tagName: 'input',
+      type: 'text',
+      label: 'En caso de no tener nacionalidad española, indica tu nacionalidad'
+    },
+    {
+      tagName: 'input',
+      type: 'text',
+      label: 'Solo si resides fuera de España, indica tu país de residencia'
+    },
+    {
+      tagName: 'input',
+      type: 'text',
+      label: 'A menos que tengas ciudadanía comunitaria, ¿cuál es tu ciudadanía?'
+    },
+    // Non-primary / dual / boolean citizenship or country-membership questions
+    { tagName: 'input', type: 'text', label: 'Second nationality' },
+    { tagName: 'input', type: 'text', label: 'Other citizenship' },
+    { tagName: 'input', type: 'text', label: 'Segunda nacionalidad' },
+    { tagName: 'input', type: 'text', label: 'Doble nacionalidad' },
+    { tagName: 'select', label: 'Do you have EU citizenship?', options: [{ value: 'y', text: 'Yes' }, { value: 'n', text: 'No' }] },
+    { tagName: 'input', type: 'text', label: '¿Tienes nacionalidad española?' },
+    { tagName: 'input', type: 'text', label: 'Do you live in an EU country?' },
+    { tagName: 'select', label: 'Are you currently located in Spain?', options: [{ value: 'y', text: 'Yes' }, { value: 'n', text: 'No' }] },
+    { tagName: 'input', type: 'text', label: 'If different from home address, enter mailing address' }
+  ];
+
+  for (const field of unresolvedPrompts) {
+    const kind = engine.classifyFieldRaw(field);
+    assert.equal(kind, 'customCheck', `Expected customCheck for compound/conditional field: ${field.label}`);
+    assert.equal(engine.resolveFieldValue(kind, spainOnlyProfile, field), null);
+  }
+
+  // 2. City + Country compound prompt leaves blank when city is missing, fills "Madrid, Spain" when city is present
+  const cityCountryField = { tagName: 'input', type: 'text', label: 'What city and country are you based in?' };
+  const cityCountryEsField = { tagName: 'input', type: 'text', label: 'Ciudad y país' };
+  for (const field of [cityCountryField, cityCountryEsField]) {
+    const kind = engine.classifyFieldRaw(field);
+    assert.equal(kind, 'location');
+    assert.equal(engine.resolveFieldValue(kind, spainOnlyProfile, field).value, '');
+  }
+  assert.equal(engine.resolveFieldValue('location', sampleProfile, cityCountryField).value, 'Madrid, Spain');
+  assert.equal(engine.resolveFieldValue('location', sampleProfile, cityCountryEsField).value, 'Madrid, España');
+
+  // 3. Simple unconditional country, nationality, and location fields continue working (EN/ES)
+  const simpleWorkingFields = [
+    [{ tagName: 'input', type: 'text', label: 'Country*' }, 'country', 'Spain'],
+    [{ tagName: 'select', label: 'Country/Region' }, 'country', 'Spain'],
+    [{ tagName: 'select', label: 'Country / Territory' }, 'country', 'Spain'],
+    [{ tagName: 'select', label: 'País / Región' }, 'country', 'España'],
+    [{ tagName: 'input', type: 'text', label: 'Country of residence *' }, 'country', 'Spain'],
+    [{ tagName: 'input', type: 'text', label: 'País de residencia' }, 'country', 'España'],
+    [{ tagName: 'input', type: 'text', label: 'This role does require someone to work remotely from Spain. What is your current country of residence?' }, 'country', 'Spain'],
+    [{ tagName: 'input', type: 'text', label: 'What country are you based in?' }, 'country', 'Spain'],
+    [{ tagName: 'input', type: 'text', label: 'Nationality' }, 'nationality', 'Spanish'],
+    [{ tagName: 'input', type: 'text', label: 'Citizenship' }, 'nationality', 'Spanish'],
+    [{ tagName: 'input', type: 'text', label: 'Country of citizenship' }, 'nationality', 'Spanish'],
+    [{ tagName: 'select', label: 'Nationality / Citizenship' }, 'nationality', 'Spanish'],
+    [{ tagName: 'select', label: 'Citizenship / Country of citizenship' }, 'nationality', 'Spanish'],
+    [{ tagName: 'input', type: 'text', label: 'Nacionalidad' }, 'nationality', 'Española'],
+    [{ tagName: 'input', type: 'text', label: 'Ciudadanía' }, 'nationality', 'Española'],
+    [{ tagName: 'select', label: 'Nacionalidad / Ciudadanía' }, 'nationality', 'Española'],
+    [{ tagName: 'select', label: 'Spanish Citizenship' }, 'nationality', 'Spanish'],
+    [{ tagName: 'input', type: 'text', label: 'Country', groupLabel: 'Location and Time Zone' }, 'country', 'Spain']
+  ];
+
+  for (const [field, expectedKind, expectedValue] of simpleWorkingFields) {
+    const kind = engine.classifyFieldRaw(field);
+    assert.equal(kind, expectedKind, `Expected ${expectedKind} for simple field: ${field.label}`);
+    assert.equal(engine.resolveFieldValue(kind, spainOnlyProfile, field).value, expectedValue);
+  }
+});
