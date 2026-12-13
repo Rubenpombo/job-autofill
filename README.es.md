@@ -5,9 +5,9 @@
 <h1 align="center">Job Autofill Local (ES/EN)</h1>
 
 <p align="center">
-  Rellena formularios de empleo en un clic, 100% en local y sin IA externa.<br>
-  <img alt="Manifest V3" src="https://img.shields.io/badge/Manifest-V3-2563eb">
+  Rellena formularios de empleo en un clic - 100% local, sin IA.<br>
   <img alt="Chrome | Brave" src="https://img.shields.io/badge/Chrome%20%7C%20Brave-supported-16a34a">
+  <img alt="100% local | sin IA" src="https://img.shields.io/badge/100%25%20local-sin%20IA-2563eb">
   <img alt="ES | EN" src="https://img.shields.io/badge/idiomas-ES%20%7C%20EN-334155">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-0f172a"></a>
 </p>
@@ -16,7 +16,7 @@
   <a href="README.md">English</a> | <strong>Espanol</strong>
 </p>
 
-Extension Manifest V3 para Chrome y Brave que rellena formularios de empleo en espanol e ingles de forma local y determinista. No usa IA externa ni envia datos fuera del navegador; tu perfil y tu CV se guardan unicamente en `chrome.storage.local`.
+Extension para Chrome y Brave compatible con ofertas en espanol e ingles (Workday, Greenhouse, Lever, Ashby y similares). Rellena cada campo dentro de tu navegador con los datos exactos de tu perfil y tu CV, sin inventar respuestas ni enviar nada fuera de tu equipo.
 
 ## Por que usarla
 
@@ -28,9 +28,9 @@ Subes tu PDF a Workday o Greenhouse esperando que rellene el formulario por ti. 
 
 Luego bajas por la pagina y aparece todo lo que un CV nunca responde. Todavia tienes que contestar permiso de trabajo, patrocinio de visado, preaviso, si trabajaste antes en la empresa, preguntas EEO, cinco desplegables para un solo idioma y selectores React que el autocompletado del navegador deja vacios. Diez candidaturas despues, has pasado la tarde corrigiendo errores de un parser y marcando las mismas respuestas.
 
-`Job Autofill Local` resuelve todo el formulario dentro de tu navegador, sin IA externa ni servidores en la nube:
+`Job Autofill Local` resuelve todo el formulario dentro de tu navegador, 100% en local y sin IA:
 
-1. Guardas tu perfil y tu CV estandar una sola vez en `chrome.storage.local`.
+1. Guardas tu perfil y tu CV estandar una sola vez en tu navegador.
 2. Abres la oferta y pulsas `Alt+Shift+F` (o haces clic en **"Rellenar formulario"** en el popup).
 3. La extension adjunta tu CV, espera a que el parser del ATS termine de rellenar campos, corrige los datos basicos mal extraidos sin pisar descripciones de experiencia y completa screening, EEO, idiomas y bloques repetibles.
 4. Los campos completados quedan en **verde**; los obligatorios por revisar quedan en **ambar**. Revisas lo importante y pulsas **Enviar** tu mismo.
@@ -42,7 +42,7 @@ Luego bajas por la pagina y aparece todo lo que un CV nunca responde. Todavia ti
 - Formatea el telefono segun tenga selector de prefijo al lado, `maxlength` o `pattern`, con selector manual de formato en el popup.
 - Rellena desplegables nativos, selectores ARIA personalizados, radios, checkboxes, bloques de idiomas, bloques repetibles de historial laboral/academico y preguntas habituales de screening o EEO.
 - Permite definir reglas propias (`palabra1|palabra2 -> respuesta`) y exportar o importar tu perfil en JSON.
-- **CV estandar integrado con analisis local 100% en el navegador**: sube tu CV una sola vez (PDF, DOCX o TXT) en las opciones de la extension. Se guarda en `chrome.storage.local` para adjuntarlo automaticamente en cada oferta y rellena los campos seguros de tu perfil (nombre, email, telefono, enlaces, ubicacion, idiomas, educacion y experiencia) sin tocar preguntas sensibles.
+- **CV estandar integrado con analisis local 100% en el navegador**: sube tu CV una sola vez (PDF, DOCX o TXT) en las opciones de la extension. Se guarda en local en tu navegador para adjuntarlo automaticamente en cada oferta y rellena los campos seguros de tu perfil (nombre, email, telefono, enlaces, ubicacion, idiomas, educacion y experiencia) sin tocar preguntas sensibles.
 - Incluye modo de correccion post-ATS para arreglar campos clave mal parseados tras subir el CV (dos apellidos, telefono, URLs, ubicacion) sin sobrescribir experiencia ni respuestas abiertas.
 - Opcionalmente (seccion Avanzado), soporta un **Local Bridge** (`127.0.0.1` / `localhost`, desactivado por defecto) para flujos avanzados con multiples CVs locales por empresa/rol o snippets de respuestas.
 - Ignora campos de contrasena, CAPTCHAs y casillas de newsletter/marketing. Nunca pulsa el boton de envio y marca en verde lo rellenado y en ambar los campos obligatorios que falten.

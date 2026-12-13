@@ -5,9 +5,9 @@
 <h1 align="center">Job Autofill Local (EN/ES)</h1>
 
 <p align="center">
-  Fill job applications in one click, 100% locally with no external AI.<br>
-  <img alt="Manifest V3" src="https://img.shields.io/badge/Manifest-V3-2563eb">
+  Autofill job applications in one click - 100% local, no AI.<br>
   <img alt="Chrome | Brave" src="https://img.shields.io/badge/Chrome%20%7C%20Brave-supported-16a34a">
+  <img alt="100% local | no AI" src="https://img.shields.io/badge/100%25%20local-no%20AI-2563eb">
   <img alt="EN | ES" src="https://img.shields.io/badge/languages-EN%20%7C%20ES-334155">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-0f172a"></a>
 </p>
@@ -16,7 +16,7 @@
   <strong>English</strong> | <a href="README.es.md">Espanol</a>
 </p>
 
-Manifest V3 extension for Chrome and Brave that fills job applications in English and Spanish locally and deterministically. It uses no external AI and sends nothing outside your browser; your profile and stored CV live only in `chrome.storage.local`.
+Chrome and Brave extension for English and Spanish job forms (Workday, Greenhouse, Lever, Ashby, and more). It fills exact answers from your saved profile and CV inside your browser - never guessing and never sending data off your device.
 
 ## Why use it
 
@@ -28,9 +28,9 @@ You drop your PDF into Workday or Greenhouse expecting it to autofill the form. 
 
 Then you scroll down to everything your CV never included. You still have to answer right-to-work checks, visa sponsorship, notice period, whether you worked there before, US EEO disclosures, five separate dropdowns for one language, and custom React widgets that browser autofill leaves blank. Ten applications in, you have spent the evening fixing parser mistakes and clicking the same boxes.
 
-`Job Autofill Local` handles the whole form inside your browser, without external AI or cloud servers:
+`Job Autofill Local` handles the whole form inside your browser, 100% locally with no AI:
 
-1. Save your profile and standard CV once in `chrome.storage.local`.
+1. Save your profile and standard CV once in your browser.
 2. Open a job posting and press `Alt+Shift+F` (or click **Rellenar formulario** in the popup).
 3. The extension uploads your CV, waits for the ATS parser to settle, fixes mangled core fields without wiping work descriptions, and fills the remaining screening, EEO, language, and repeatable blocks.
 4. Fields it completed turn **green**; required ones you still need to check turn **amber**. You review the rest and press **Submit** yourself.
@@ -42,7 +42,7 @@ Then you scroll down to everything your CV never included. You still have to ans
 - Formats phone numbers based on adjacent country-code selectors, `maxlength`, or `pattern`, with a manual format override in the popup.
 - Fills native dropdowns, custom ARIA selects, radios, checkboxes, language proficiency blocks, repeatable work and education sections, and common screening or EEO questions.
 - Supports custom keyword rules (`keyword1|keyword2 -> answer`) and JSON profile export/import.
-- **Built-in standard CV with 100% local parsing**: upload your resume once (PDF, DOCX, or TXT) in the extension options. It stays in `chrome.storage.local` to auto-attach on applications and pre-fill safe profile fields (name, email, phone, links, location, languages, education, and experience) without touching sensitive screening questions.
+- **Built-in standard CV with 100% local parsing**: upload your resume once (PDF, DOCX, or TXT) in the extension options. It stays locally in your browser to auto-attach on applications and pre-fill safe profile fields (name, email, phone, links, location, languages, education, and experience) without touching sensitive screening questions.
 - Includes post-ATS correction to repair misparsed core fields after CV upload (two surnames, phone, URLs, location) without overwriting work history descriptions or open-ended answers.
 - Optionally (Advanced section), supports a **Local Bridge** (`127.0.0.1` / `localhost`, disabled by default) for matching multiple local CVs by company/role or inserting saved answer snippets.
 - Skips password inputs, CAPTCHAs, and newsletter/marketing checkboxes. Never clicks submit, and highlights filled fields in green and missing required fields in amber.
