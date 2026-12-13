@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Job Autofill Local (ES/EN)",
-  "version": "1.6.7",
+  "version": "1.6.8",
   "description": "Rellenador determinista y 100% local para formularios de ofertas laborales en ingles y espanol (Workday, Greenhouse, Lever, Ashby y mas).",
   "icons": {
     "16": "icons/icon16.png",
