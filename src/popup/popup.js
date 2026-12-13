@@ -133,12 +133,72 @@
     }
   }
 
-  function showResult(html, isError) {
+  function escapeHtml(value) {
+    return String(value || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function formatCvUploadStatusHtml(summary) {
+    const info = summary && summary.cvUpload ? summary.cvUpload : null;
+    if (summary && summary.uploadedCv) {
+      return {
+        html: `<div class="cv-status cv-status-ok" data-cv-status="uploaded">CV adjuntado: <strong>${escapeHtml(summary.uploadedCv)}</strong></div>`,
+        hasFailure: false
+      };
+    }
+    if (!info || info.status === 'skipped') {
+      return { html: '', hasFailure: false };
+    }
+    if (info.status === 'uploaded') {
+      return {
+        html: `<div class="cv-status cv-status-ok" data-cv-status="uploaded">CV adjuntado: <strong>${escapeHtml(info.filename || 'CV')}</strong></div>`,
+        hasFailure: false
+      };
+    }
+    if (info.status === 'already_filled') {
+      const existing = info.filename ? ` (${escapeHtml(info.filename)})` : '';
+      return {
+        html: `<div class="cv-status cv-status-warn" data-cv-status="already_filled">CV omitido: ya habia un archivo adjunto${existing}.</div>`,
+        hasFailure: false
+      };
+    }
+    const reasonMap = {
+      no_file_input: 'No se encontro ningun campo de archivo en este formulario.',
+      no_resume_input: 'No se encontro un campo compatible para CV/Resume en este formulario.',
+      assign_failed: 'El formulario no acepto el archivo de CV asignado.',
+      bridge_fetch_failed: 'No se pudo obtener el CV desde el bridge local.',
+      missing_payload: 'No se pudo cargar el archivo de CV configurado.'
+    };
+    let detail = reasonMap[info.reason] || 'Error al adjuntar el CV.';
+    if (info.error && !reasonMap[info.reason]) {
+      detail = `Error al adjuntar el CV: ${escapeHtml(info.error)}`;
+    }
+    const fname = info.filename ? ` (${escapeHtml(info.filename)})` : '';
+    return {
+      html: `<div class="cv-status cv-status-error" data-cv-status="failed"><strong>No se pudo adjuntar el CV${fname}:</strong> ${detail}</div>`,
+      hasFailure: true
+    };
+  }
+
+  function showResult(html, isError, extraClass) {
     resultBox.innerHTML = html;
-    resultBox.className = 'result' + (isError ? ' error' : '');
+    resultBox.className = 'result' + (isError ? ' error' : '') + (extraClass ? ' ' + extraClass : '');
   }
 
   async function getActiveTab() {
+    const params = new URLSearchParams(window.location.search || '');
+    const explicitTabId = Number(params.get('tabId'));
+    if (Number.isInteger(explicitTabId) && explicitTabId > 0) {
+      try {
+        const tab = await chrome.tabs.get(explicitTabId);
+        if (tab) return tab;
+      } catch (_err) {
+        return null;
+      }
+    }
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     return tab || null;
   }
@@ -180,24 +240,27 @@
         );
       } else {
         const s = resp.summary;
+        const cvStatus = formatCvUploadStatusHtml(s);
         let html = `<strong>Rellenados:</strong> ${s.filled}`;
         if (s.corrected > 0) {
           html += ` · <strong>Corregidos:</strong> ${s.corrected}`;
         }
         html += ` · <strong>Omitidos:</strong> ${s.skipped}`;
-        if (s.uploadedCv) {
-          html += `<div style="margin-top:4px;color:#93c5fd;">CV subido: ${s.uploadedCv.replace(/</g, '&lt;')}</div>`;
+        if (cvStatus.html) {
+          html += cvStatus.html;
         }
         if (s.pendingRequired && s.pendingRequired.length > 0) {
           const items = s.pendingRequired
             .slice(0, 6)
-            .map((label) => `<li>${label.replace(/</g, '&lt;')}</li>`)
+            .map((label) => `<li>${escapeHtml(label)}</li>`)
             .join('');
           html += `<div style="margin-top:6px;">Obligatorios pendientes (${s.pendingRequired.length}):</div><ul>${items}</ul>`;
+        } else if (cvStatus.hasFailure) {
+          html += '<div style="margin-top:4px;color:#fcd34d;">Revisa el adjunto del CV y los campos en verde antes de enviar.</div>';
         } else {
           html += '<div style="margin-top:4px;color:#86efac;">Revisa los campos en verde antes de enviar.</div>';
         }
-        showResult(html, false);
+        showResult(html, false, cvStatus.hasFailure ? 'cv-warning' : '');
       }
     } catch (err) {
       showResult('Error: ' + String(err.message || err).replace(/</g, '&lt;'), true);

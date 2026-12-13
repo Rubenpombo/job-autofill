@@ -1,0 +1,692 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const EXT_ROOT = path.resolve(__dirname, '..');
+
+function findBrowserBinary() {
+  if (process.env.CHROME_PATH && fs.existsSync(process.env.CHROME_PATH)) {
+    return process.env.CHROME_PATH;
+  }
+  const pwCache = path.join(os.homedir(), '.cache', 'ms-playwright');
+  if (fs.existsSync(pwCache)) {
+    const dirs = fs
+      .readdirSync(pwCache)
+      .filter((d) => d.startsWith('chromium-'))
+      .sort()
+      .reverse();
+    for (const d of dirs) {
+      for (const sub of ['chrome-linux64/chrome', 'chrome-linux/chrome']) {
+        const candidate = path.join(pwCache, d, sub);
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    }
+  }
+  for (const bin of [
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/brave-browser'
+  ]) {
+    if (fs.existsSync(bin)) return bin;
+  }
+  return null;
+}
+
+class CdpClient {
+  constructor(ws) {
+    this.ws = ws;
+    this.nextId = 1;
+    this.pending = new Map();
+    ws.addEventListener('message', (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) {
+          reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        } else {
+          resolve(msg.result);
+        }
+      }
+    });
+  }
+
+  send(method, params = {}, sessionId = undefined) {
+    return new Promise((resolve, reject) => {
+      const id = this.nextId++;
+      this.pending.set(id, { resolve, reject });
+      const payload = { id, method, params };
+      if (sessionId) payload.sessionId = sessionId;
+      this.ws.send(JSON.stringify(payload));
+    });
+  }
+
+  async attach(targetId) {
+    const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true });
+    return sessionId;
+  }
+
+  async evaluate(sessionId, expression) {
+    const res = await this.send(
+      'Runtime.evaluate',
+      { expression, awaitPromise: true, returnByValue: true },
+      sessionId
+    );
+    if (res && res.exceptionDetails) {
+      const desc =
+        (res.exceptionDetails.exception && res.exceptionDetails.exception.description) ||
+        res.exceptionDetails.text ||
+        'Runtime evaluation error';
+      throw new Error(desc);
+    }
+    return res && res.result ? res.result.value : undefined;
+  }
+}
+
+async function launchExtensionBrowser() {
+  const bin = findBrowserBinary();
+  assert.ok(bin, 'No Chromium/Chrome/Brave binary found for browser regression tests');
+
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'job-autofill-browser-test-'));
+  const proc = spawn(
+    bin,
+    [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${userDataDir}`,
+      `--disable-extensions-except=${EXT_ROOT}`,
+      `--load-extension=${EXT_ROOT}`,
+      'about:blank'
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+
+  const wsUrl = await new Promise((resolve, reject) => {
+    let stderr = '';
+    const timer = setTimeout(() => {
+      reject(new Error(`Timed out waiting for DevTools URL. stderr:\n${stderr}`));
+    }, 10000);
+
+    proc.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+      const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (m) {
+        clearTimeout(timer);
+        resolve(m[1]);
+      }
+    });
+
+    proc.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Browser exited early with code ${code}. stderr:\n${stderr}`));
+    });
+  });
+
+  const ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', (err) => reject(err.error || new Error('WebSocket error')), { once: true });
+  });
+
+  const cdp = new CdpClient(ws);
+
+  // Wait for our extension service worker target
+  let swTarget = null;
+  for (let i = 0; i < 40; i++) {
+    const { targetInfos } = await cdp.send('Target.getTargets');
+    swTarget = targetInfos.find(
+      (t) =>
+        t.type === 'service_worker' &&
+        t.url.startsWith('chrome-extension://') &&
+        t.url.endsWith('/src/background/service_worker.js')
+    );
+    if (swTarget) break;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  assert.ok(swTarget, 'Extension service worker target did not start');
+
+  const extId = new URL(swTarget.url).hostname;
+  const swSession = await cdp.attach(swTarget.targetId);
+
+  return {
+    cdp,
+    extId,
+    swSession,
+    async close() {
+      try {
+        ws.close();
+      } catch (_err) {
+        // Ignore
+      }
+      proc.kill('SIGKILL');
+      await new Promise((r) => setTimeout(r, 150));
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    }
+  };
+}
+
+function createFixtureServer(pages) {
+  const server = http.createServer((req, res) => {
+    const urlPath = (req.url || '/').split('?')[0];
+    const html = pages[urlPath];
+    if (!html) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html);
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        close: () => new Promise((done) => server.close(done))
+      });
+    });
+  });
+}
+
+async function waitUntil(fn, timeoutMs = 8000, stepMs = 100) {
+  const start = Date.now();
+  let lastErr = null;
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const val = await fn();
+      if (val) return val;
+    } catch (err) {
+      lastErr = err;
+    }
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+  if (lastErr) throw lastErr;
+  throw new Error('Condition timed out');
+}
+
+async function seedStorage(browser) {
+  const syntheticProfile = {
+    personal: {
+      firstName: 'Alex',
+      firstSurname: 'Garcia',
+      secondSurname: 'Lopez',
+      email: 'alex.garcia@example.com',
+      phoneCountryCode: '+34',
+      phoneNumber: '600123456',
+      linkedin: 'https://www.linkedin.com/in/alex-garcia-example',
+      github: 'https://github.com/alexgarcia-example'
+    },
+    location: {
+      city: 'Madrid',
+      countryEn: 'Spain',
+      countryEs: 'Espana',
+      countryIso: 'ES'
+    },
+    automation: {
+      autoUploadResume: true,
+      correctParsedCoreFields: true,
+      atsWaitTimeoutMs: 400,
+      atsSettleMs: 150
+    }
+  };
+
+  const syntheticPdfBase64 = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n', 'ascii').toString('base64');
+  const storedResume = {
+    filename: 'alex_garcia_cv.pdf',
+    mimeType: 'application/pdf',
+    size: 56,
+    updatedAt: '2026-12-13T12:00:00.000Z',
+    bytesBase64: syntheticPdfBase64
+  };
+
+  await browser.cdp.evaluate(
+    browser.swSession,
+    `(async () => {
+      const k1 = globalThis.JobAutofillProfile.STORAGE_KEY;
+      const k2 = globalThis.JobAutofillProfile.RESUME_STORAGE_KEY;
+      await chrome.storage.local.set({
+        [k1]: ${JSON.stringify(syntheticProfile)},
+        [k2]: ${JSON.stringify(storedResume)}
+      });
+      return true;
+    })()`
+  );
+}
+
+async function runPopupAutofillOnUrl(browser, formUrl, options = {}) {
+  const { targetId: formTargetId } = await browser.cdp.send('Target.createTarget', { url: formUrl });
+  const formSession = await browser.cdp.attach(formTargetId);
+
+  await waitUntil(async () => {
+    const state = await browser.cdp.evaluate(formSession, 'document.readyState');
+    return state === 'complete';
+  });
+
+  const tabId = await browser.cdp.evaluate(
+    browser.swSession,
+    `(async () => {
+      const tabs = await chrome.tabs.query({ url: ${JSON.stringify(formUrl)} });
+      return tabs && tabs[0] ? tabs[0].id : null;
+    })()`
+  );
+  assert.ok(Number.isInteger(tabId), `Expected tabId for ${formUrl}`);
+
+  const popupUrl = `chrome-extension://${browser.extId}/src/popup/popup.html?tabId=${tabId}`;
+  const { targetId: popupTargetId } = await browser.cdp.send('Target.createTarget', { url: popupUrl });
+  const popupSession = await browser.cdp.attach(popupTargetId);
+
+  await waitUntil(async () => {
+    return await browser.cdp.evaluate(
+      popupSession,
+      `(() => {
+        const sel = document.getElementById('cvSelect');
+        return Boolean(sel && sel.querySelector('option[value="__stored__"]') && document.getElementById('fillBtn'));
+      })()`
+    );
+  });
+
+  if (options.selectCvValue) {
+    await browser.cdp.evaluate(
+      popupSession,
+      `(() => {
+        const sel = document.getElementById('cvSelect');
+        sel.value = ${JSON.stringify(options.selectCvValue)};
+        return sel.value;
+      })()`
+    );
+  }
+
+  const selectedCv = await browser.cdp.evaluate(
+    popupSession,
+    `(() => ({
+      value: document.getElementById('cvSelect').value,
+      text: document.getElementById('cvSelect').selectedOptions[0]?.textContent || ''
+    }))()`
+  );
+
+  await browser.cdp.evaluate(popupSession, `document.getElementById('fillBtn').click()`);
+
+  const popupResult = await waitUntil(async () => {
+    return await browser.cdp.evaluate(
+      popupSession,
+      `(() => {
+        const box = document.getElementById('resultBox');
+        const btn = document.getElementById('fillBtn');
+        if (!box || box.classList.contains('hidden') || !btn || btn.disabled) return null;
+        const statusEl = box.querySelector('[data-cv-status]');
+        return {
+          className: box.className,
+          text: box.textContent.replace(/\\s+/g, ' ').trim(),
+          html: box.innerHTML,
+          cvStatus: statusEl ? statusEl.getAttribute('data-cv-status') : '',
+          cvStatusText: statusEl ? statusEl.textContent.replace(/\\s+/g, ' ').trim() : ''
+        };
+      })()`
+    );
+  });
+
+  const cleanup = async () => {
+    await browser.cdp.send('Target.closeTarget', { targetId: popupTargetId }).catch(() => {});
+    await browser.cdp.send('Target.closeTarget', { targetId: formTargetId }).catch(() => {});
+  };
+
+  return { formSession, popupSession, selectedCv, popupResult, cleanup };
+}
+
+const SINGLE_CV_LEVER_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Single CV Form</title></head>
+<body>
+  <form id="appForm">
+    <h1>Apply for Software Engineer</h1>
+    <ul>
+      <li class="application-question resume">
+        <label>
+          <div class="application-label">Resume/CV <span class="required">*</span></div>
+          <div class="application-field">
+            <a class="postings-btn">ATTACH RESUME/CV</a>
+            <input id="resume-upload-input" class="application-file-input" name="resume" type="file" style="opacity:0;width:1px;height:1px;">
+          </div>
+        </label>
+      </li>
+      <li><label>Full name * <input type="text" name="name" required></label></li>
+      <li><label>Email * <input type="email" name="email" required></label></li>
+      <li><label>LinkedIn URL <input type="url" name="urls[LinkedIn]"></label></li>
+    </ul>
+    <button type="submit">Submit application</button>
+  </form>
+  <script>
+    window.__events = { resumeInput: 0, resumeChange: 0, submits: 0 };
+    const r = document.getElementById('resume-upload-input');
+    r.addEventListener('input', () => { window.__events.resumeInput++; });
+    r.addEventListener('change', () => { window.__events.resumeChange++; });
+    document.getElementById('appForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      window.__events.submits++;
+    });
+  </script>
+</body>
+</html>`;
+
+const CV_AND_COVER_GREENHOUSE_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - CV and Cover Letter</title></head>
+<body>
+  <form id="appForm">
+    <h1>Backend Engineer</h1>
+    <section>
+      <h2>Resume and Cover Letter</h2>
+      <div class="field">
+        <label for="resume">Resume/CV *</label>
+        <div class="dropzone">
+          <input type="file" id="resume" name="job_application[resume]" accept=".pdf,.doc,.docx,.txt,.rtf" style="display:none">
+          <button type="button">Attach</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="cover_letter">Cover Letter</label>
+        <div class="dropzone">
+          <input type="file" id="cover_letter" name="job_application[cover_letter]" accept=".pdf,.doc,.docx,.txt,.rtf" style="display:none">
+          <button type="button">Attach</button>
+        </div>
+      </div>
+    </section>
+    <div class="field"><label for="first_name">First Name *</label><input id="first_name" type="text" required></div>
+    <div class="field"><label for="last_name">Last Name *</label><input id="last_name" type="text" required></div>
+    <div class="field"><label for="email">Email *</label><input id="email" type="email" required></div>
+    <button type="submit">Submit Application</button>
+  </form>
+  <script>
+    window.__events = { resumeInput: 0, resumeChange: 0, coverInput: 0, coverChange: 0, submits: 0 };
+    const r = document.getElementById('resume');
+    const c = document.getElementById('cover_letter');
+    r.addEventListener('input', () => { window.__events.resumeInput++; });
+    r.addEventListener('change', () => { window.__events.resumeChange++; });
+    c.addEventListener('input', () => { window.__events.coverInput++; });
+    c.addEventListener('change', () => { window.__events.coverChange++; });
+    document.getElementById('appForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      window.__events.submits++;
+    });
+  </script>
+</body>
+</html>`;
+
+const CV_AND_CARTA_ES_HTML = `<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Oferta - CV y Carta</title></head>
+<body>
+  <form id="appForm">
+    <h1>Ingeniero de Datos</h1>
+    <section>
+      <h2>Documentacion (CV y Carta de presentacion)</h2>
+      <div class="field">
+        <label for="cv-upload">Adjuntar CV *</label>
+        <input type="file" id="cv-upload" accept=".pdf,.docx" style="display:none">
+      </div>
+      <div class="field">
+        <label for="carta-presentacion">Carta de presentacion</label>
+        <input type="file" id="carta-presentacion" accept=".pdf,.docx" style="display:none">
+      </div>
+    </section>
+    <div class="field"><label for="nombre">Nombre *</label><input id="nombre" type="text" required></div>
+    <div class="field"><label for="correo">Correo electronico *</label><input id="correo" type="email" required></div>
+    <button type="submit">Enviar candidatura</button>
+  </form>
+  <script>
+    window.__events = { cvInput: 0, cvChange: 0, cartaInput: 0, cartaChange: 0, submits: 0 };
+    document.getElementById('cv-upload').addEventListener('input', () => { window.__events.cvInput++; });
+    document.getElementById('cv-upload').addEventListener('change', () => { window.__events.cvChange++; });
+    document.getElementById('carta-presentacion').addEventListener('input', () => { window.__events.cartaInput++; });
+    document.getElementById('carta-presentacion').addEventListener('change', () => { window.__events.cartaChange++; });
+    document.getElementById('appForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      window.__events.submits++;
+    });
+  </script>
+</body>
+</html>`;
+
+const NO_FILE_INPUT_HTML = `<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Sin campo de archivo</title></head>
+<body>
+  <form id="appForm">
+    <label>Nombre * <input id="nombre" type="text" required></label>
+    <label>Email * <input id="email" type="email" required></label>
+  </form>
+</body>
+</html>`;
+
+const ONLY_COVER_LETTER_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Only Cover Letter Upload</title></head>
+<body>
+  <form id="appForm">
+    <label>First Name * <input id="first_name" type="text" required></label>
+    <label>Email * <input id="email" type="email" required></label>
+    <div class="field">
+      <label for="cover_letter">Cover Letter</label>
+      <input type="file" id="cover_letter" accept=".pdf">
+    </div>
+  </form>
+  <script>
+    window.__events = { coverInput: 0, coverChange: 0 };
+    document.getElementById('cover_letter').addEventListener('input', () => { window.__events.coverInput++; });
+    document.getElementById('cover_letter').addEventListener('change', () => { window.__events.coverChange++; });
+  </script>
+</body>
+</html>`;
+
+test('Browser regression: default stored CV upload, cover letter isolation, and popup status feedback', async (t) => {
+  const server = await createFixtureServer({
+    '/single-cv': SINGLE_CV_LEVER_HTML,
+    '/cv-and-cover': CV_AND_COVER_GREENHOUSE_HTML,
+    '/cv-and-carta-es': CV_AND_CARTA_ES_HTML,
+    '/no-file-input': NO_FILE_INPUT_HTML,
+    '/only-cover-letter': ONLY_COVER_LETTER_HTML
+  });
+  const browser = await launchExtensionBrowser();
+
+  t.after(async () => {
+    await browser.close();
+    await server.close();
+  });
+
+  await seedStorage(browser);
+
+  await t.test('Single CV form attaches default PDF, fires input/change, does not submit, and popup reports success', async () => {
+    const run = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/single-cv`);
+    try {
+      assert.equal(run.selectedCv.value, '__stored__');
+      assert.match(run.selectedCv.text, /Subir:\s*alex_garcia_cv\.pdf/);
+
+      const pageState = await browser.cdp.evaluate(
+        run.formSession,
+        `(() => {
+          const inp = document.getElementById('resume-upload-input');
+          return {
+            filesLen: inp.files ? inp.files.length : 0,
+            fileName: inp.files && inp.files[0] ? inp.files[0].name : '',
+            fileType: inp.files && inp.files[0] ? inp.files[0].type : '',
+            fileSize: inp.files && inp.files[0] ? inp.files[0].size : 0,
+            nameVal: document.querySelector('input[name="name"]').value,
+            emailVal: document.querySelector('input[name="email"]').value,
+            events: window.__events
+          };
+        })()`
+      );
+
+      assert.equal(pageState.filesLen, 1);
+      assert.equal(pageState.fileName, 'alex_garcia_cv.pdf');
+      assert.equal(pageState.fileType, 'application/pdf');
+      assert.ok(pageState.fileSize > 0);
+      assert.equal(pageState.events.resumeInput, 1);
+      assert.equal(pageState.events.resumeChange, 1);
+      assert.equal(pageState.events.submits, 0);
+      assert.equal(pageState.nameVal, 'Alex Garcia Lopez');
+      assert.equal(pageState.emailVal, 'alex.garcia@example.com');
+
+      assert.equal(run.popupResult.cvStatus, 'uploaded');
+      assert.match(run.popupResult.cvStatusText, /CV adjuntado:\s*alex_garcia_cv\.pdf/);
+      assert.ok(!run.popupResult.className.includes('cv-warning'));
+    } finally {
+      await run.cleanup();
+    }
+  });
+
+  await t.test('Form with separate CV and Cover Letter attaches PDF only to CV and leaves Cover Letter untouched', async () => {
+    const run = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/cv-and-cover`);
+    try {
+      const pageState = await browser.cdp.evaluate(
+        run.formSession,
+        `(() => {
+          const r = document.getElementById('resume');
+          const c = document.getElementById('cover_letter');
+          return {
+            resumeFiles: r.files ? r.files.length : 0,
+            resumeName: r.files && r.files[0] ? r.files[0].name : '',
+            coverFiles: c.files ? c.files.length : 0,
+            firstName: document.getElementById('first_name').value,
+            lastName: document.getElementById('last_name').value,
+            email: document.getElementById('email').value,
+            events: window.__events
+          };
+        })()`
+      );
+
+      assert.equal(pageState.resumeFiles, 1);
+      assert.equal(pageState.resumeName, 'alex_garcia_cv.pdf');
+      assert.equal(pageState.coverFiles, 0);
+      assert.equal(pageState.events.resumeInput, 1);
+      assert.equal(pageState.events.resumeChange, 1);
+      assert.equal(pageState.events.coverInput, 0);
+      assert.equal(pageState.events.coverChange, 0);
+      assert.equal(pageState.events.submits, 0);
+      assert.equal(pageState.firstName, 'Alex');
+      assert.equal(pageState.lastName, 'Garcia Lopez');
+      assert.equal(pageState.email, 'alex.garcia@example.com');
+
+      assert.equal(run.popupResult.cvStatus, 'uploaded');
+      assert.match(run.popupResult.cvStatusText, /CV adjuntado:\s*alex_garcia_cv\.pdf/);
+    } finally {
+      await run.cleanup();
+    }
+  });
+
+  await t.test('Spanish form with CV and Carta de presentacion attaches PDF only to CV', async () => {
+    const run = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/cv-and-carta-es`);
+    try {
+      const pageState = await browser.cdp.evaluate(
+        run.formSession,
+        `(() => {
+          const cv = document.getElementById('cv-upload');
+          const carta = document.getElementById('carta-presentacion');
+          return {
+            cvFiles: cv.files ? cv.files.length : 0,
+            cvName: cv.files && cv.files[0] ? cv.files[0].name : '',
+            cartaFiles: carta.files ? carta.files.length : 0,
+            nombre: document.getElementById('nombre').value,
+            correo: document.getElementById('correo').value,
+            events: window.__events
+          };
+        })()`
+      );
+
+      assert.equal(pageState.cvFiles, 1);
+      assert.equal(pageState.cvName, 'alex_garcia_cv.pdf');
+      assert.equal(pageState.cartaFiles, 0);
+      assert.equal(pageState.events.cvInput, 1);
+      assert.equal(pageState.events.cvChange, 1);
+      assert.equal(pageState.events.cartaInput, 0);
+      assert.equal(pageState.events.cartaChange, 0);
+      assert.equal(pageState.events.submits, 0);
+      assert.equal(pageState.nombre, 'Alex Garcia Lopez');
+      assert.equal(pageState.correo, 'alex.garcia@example.com');
+
+      assert.equal(run.popupResult.cvStatus, 'uploaded');
+    } finally {
+      await run.cleanup();
+    }
+  });
+
+  await t.test('Popup explicitly reports failure when form has no file input even though text fields fill', async () => {
+    const run = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/no-file-input`);
+    try {
+      const pageState = await browser.cdp.evaluate(
+        run.formSession,
+        `(() => ({
+          nombre: document.getElementById('nombre').value,
+          email: document.getElementById('email').value
+        }))()`
+      );
+      assert.equal(pageState.nombre, 'Alex Garcia Lopez');
+      assert.equal(pageState.email, 'alex.garcia@example.com');
+
+      assert.equal(run.popupResult.cvStatus, 'failed');
+      assert.ok(run.popupResult.className.includes('cv-warning'));
+      assert.match(run.popupResult.cvStatusText, /No se pudo adjuntar el CV/);
+      assert.match(run.popupResult.cvStatusText, /No se encontro ningun campo de archivo/);
+      assert.match(run.popupResult.text, /Rellenados:\s*2/);
+    } finally {
+      await run.cleanup();
+    }
+  });
+
+  await t.test('Popup explicitly reports failure when form only has Cover Letter upload and no compatible CV field', async () => {
+    const run = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/only-cover-letter`);
+    try {
+      const pageState = await browser.cdp.evaluate(
+        run.formSession,
+        `(() => {
+          const c = document.getElementById('cover_letter');
+          return {
+            coverFiles: c.files ? c.files.length : 0,
+            firstName: document.getElementById('first_name').value,
+            email: document.getElementById('email').value,
+            events: window.__events
+          };
+        })()`
+      );
+      assert.equal(pageState.coverFiles, 0);
+      assert.equal(pageState.events.coverInput, 0);
+      assert.equal(pageState.events.coverChange, 0);
+      assert.equal(pageState.firstName, 'Alex');
+      assert.equal(pageState.email, 'alex.garcia@example.com');
+
+      assert.equal(run.popupResult.cvStatus, 'failed');
+      assert.ok(run.popupResult.className.includes('cv-warning'));
+      assert.match(run.popupResult.cvStatusText, /No se pudo adjuntar el CV/);
+      assert.match(run.popupResult.cvStatusText, /No se encontro un campo compatible para CV\/Resume/);
+    } finally {
+      await run.cleanup();
+    }
+  });
+
+  await t.test('Popup skip selection leaves CV empty without showing upload success or failure', async () => {
+    const run = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/single-cv`, {
+      selectCvValue: '__skip__'
+    });
+    try {
+      const filesLen = await browser.cdp.evaluate(
+        run.formSession,
+        `document.getElementById('resume-upload-input').files.length`
+      );
+      assert.equal(filesLen, 0);
+      assert.equal(run.popupResult.cvStatus, '');
+      assert.ok(!run.popupResult.className.includes('cv-warning'));
+    } finally {
+      await run.cleanup();
+    }
+  });
+});

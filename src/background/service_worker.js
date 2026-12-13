@@ -300,10 +300,19 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
       explicitBridge ||
       (autoCfg.autoUploadResume !== false && (Boolean(bridgeBase) || Boolean(storedResume))));
 
+  let cvUpload = {
+    attempted: Boolean(shouldAttemptUpload),
+    status: shouldAttemptUpload ? 'failed' : 'skipped',
+    filename: runOpts.selectedFilename || (storedResume && !explicitBridge ? storedResume.filename : ''),
+    reason: shouldAttemptUpload ? 'unknown' : 'not_requested',
+    error: ''
+  };
+
   if (shouldAttemptUpload) {
     try {
       await showStatusToast(tabId, '1/3 Detectando y subiendo CV...');
       let filePayload = null;
+      let bridgeFetchError = '';
 
       if (explicitStored && storedResume) {
         filePayload = {
@@ -327,6 +336,7 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
             filePayload = await bridgeFetchFile(profile, fileId, filename);
           }
         } catch (bridgeFetchErr) {
+          bridgeFetchError = String(bridgeFetchErr && bridgeFetchErr.message ? bridgeFetchErr.message : bridgeFetchErr);
           console.warn('Job Autofill bridge resume fetch skipped:', bridgeFetchErr);
         }
       }
@@ -339,8 +349,23 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
         };
       }
 
-      if (filePayload) {
+      if (!filePayload) {
+        cvUpload = {
+          attempted: true,
+          status: 'failed',
+          filename: cvUpload.filename,
+          reason: bridgeFetchError ? 'bridge_fetch_failed' : 'missing_payload',
+          error: bridgeFetchError
+        };
+      } else {
+        cvUpload.filename = filePayload.filename || cvUpload.filename;
         let uploadedFrameId = null;
+        let alreadyFilledResult = null;
+        let frameError = '';
+        let frameFailureReason = '';
+        let sawNoResumeInput = false;
+        let sawNoFileInput = false;
+
         for (const fid of targetFrameIds) {
           try {
             const target = await ensureScriptsInjected(tabId, fid);
@@ -350,7 +375,7 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
                 if (typeof window.__jobAutofillUploadResume === 'function') {
                   return window.__jobAutofillUploadResume(payload, opts);
                 }
-                return { uploaded: false };
+                return { uploaded: false, reason: 'upload_fn_missing' };
               },
               args: [filePayload, { overwrite: Boolean(runOpts.overwrite) }]
             });
@@ -358,10 +383,76 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
             if (r && r.uploaded) {
               uploadedCv = r.filename || filePayload.filename;
               uploadedFrameId = fid;
+              cvUpload = {
+                attempted: true,
+                status: 'uploaded',
+                filename: uploadedCv,
+                reason: '',
+                error: ''
+              };
               break;
             }
-          } catch (_frameErr) {
-            // Try next frame
+            if (r && r.alreadyHasFile) {
+              alreadyFilledResult = r;
+            } else if (r && (r.reason === 'upload_exception' || r.reason === 'assign_failed' || r.reason === 'missing_payload' || r.reason === 'upload_fn_missing')) {
+              if (!frameError) {
+                frameError = r.error || r.reason;
+                frameFailureReason = r.reason;
+              }
+            } else if (r && r.reason === 'no_resume_input') {
+              sawNoResumeInput = true;
+            } else if (r && r.reason === 'no_file_input') {
+              sawNoFileInput = true;
+            }
+          } catch (frameErr) {
+            if (!frameError) {
+              frameError = String(frameErr && frameErr.message ? frameErr.message : frameErr);
+              frameFailureReason = 'frame_error';
+            }
+          }
+        }
+
+        if (uploadedFrameId === null) {
+          if (alreadyFilledResult) {
+            cvUpload = {
+              attempted: true,
+              status: 'already_filled',
+              filename: alreadyFilledResult.existingName || filePayload.filename,
+              reason: 'already_has_file',
+              error: ''
+            };
+          } else if (frameError) {
+            cvUpload = {
+              attempted: true,
+              status: 'failed',
+              filename: filePayload.filename,
+              reason: frameFailureReason || 'upload_exception',
+              error: frameError
+            };
+          } else if (sawNoResumeInput) {
+            cvUpload = {
+              attempted: true,
+              status: 'failed',
+              filename: filePayload.filename,
+              reason: 'no_resume_input',
+              error: ''
+            };
+          } else if (sawNoFileInput) {
+            cvUpload = {
+              attempted: true,
+              status: 'failed',
+              filename: filePayload.filename,
+              reason: 'no_file_input',
+              error: ''
+            };
+          } else {
+            cvUpload = {
+              attempted: true,
+              status: 'failed',
+              filename: filePayload.filename,
+              reason: 'no_file_input',
+              error: ''
+            };
           }
         }
 
@@ -394,6 +485,15 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
       }
       await showStatusToast(tabId, '3/3 Rellenando campos y corrigiendo...');
     } catch (uploadErr) {
+      if (cvUpload.status !== 'uploaded') {
+        cvUpload = {
+          attempted: true,
+          status: 'failed',
+          filename: cvUpload.filename,
+          reason: 'upload_exception',
+          error: String(uploadErr && uploadErr.message ? uploadErr.message : uploadErr)
+        };
+      }
       console.warn('Job Autofill resume upload step skipped:', uploadErr);
     }
   }
@@ -439,7 +539,7 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
     }
   }
 
-  const summary = { filled: 0, corrected: 0, skipped: 0, pendingRequired: [], uploadedCv, atsWaitedMs };
+  const summary = { filled: 0, corrected: 0, skipped: 0, pendingRequired: [], uploadedCv, cvUpload, atsWaitedMs };
   for (const r of results || []) {
     if (r && r.result) {
       summary.filled += r.result.filled || 0;

@@ -2910,35 +2910,50 @@
     return normCurr !== normExp;
   }
 
+  function normalizeFileBlob(parts) {
+    const splitCamel = (s) => String(s || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+    return toSemanticText(parts.filter(Boolean).map(splitCamel).join(' '));
+  }
+
   function classifyFileInput(meta, totalFileInputs) {
     const f = meta || {};
-    const blob = normalizeText(
-      [
-        f.label,
-        f.ariaLabel,
-        f.name,
-        f.id,
-        f.placeholder,
-        f.sectionHeader,
-        f.groupLabel,
-        f.dataAutomationId,
-        f.nearbyText
-      ]
-        .filter(Boolean)
-        .join(' ')
-    );
+    const primaryBlob = normalizeFileBlob([
+      f.label,
+      f.ariaLabel,
+      f.name,
+      f.id,
+      f.placeholder,
+      f.dataAutomationId,
+      f.dataTestId
+    ]);
+    const fullBlob = normalizeFileBlob([
+      f.label,
+      f.ariaLabel,
+      f.name,
+      f.id,
+      f.placeholder,
+      f.dataAutomationId,
+      f.dataTestId,
+      f.sectionHeader,
+      f.groupLabel,
+      f.nearbyText
+    ]);
     const accept = normalizeText(f.accept || '');
 
-    // Negative guards (bilingual EN/ES) for non-resume document uploads
-    const isCoverLetter = /\b(cover letter|motivation letter|letter of motivation|carta de presentacion|carta de motivacion|carta presentacion|carta motivacion)\b/.test(blob);
-    if (isCoverLetter) return 'cover_letter';
+    const coverLetterRx = /\b(cover letter|covering letter|coverletter|motivation letter|letter of motivation|letter of interest|application letter|carta de presentacion|carta de motivacion|carta presentacion|carta motivacion|carta de interes)\b/;
+    const shortCoverAttr = /^(cover|carta)$/.test(normalizeFileBlob([f.name, f.id, f.dataAutomationId, f.dataTestId]));
+    const nonResumeRx = /\b(photo|photograph|picture|avatar|headshot|image|foto|fotografia|imagen|transcript|academic record|expediente|expediente academico|notas|diploma|degree certificate|certificate|certificado|certificado academico|titulo academico|portfolio|portafolio|work sample|muestra|writing sample|id card|identity|documento de identidad|dni|nie|passport|pasaporte|visa|work permit|permiso de trabajo|driver.?s? license|carnet de conducir|permiso de conducir|reference|referencia|reference letter|carta de referencia|recommendation|recomendacion|recommendation letter|carta de recomendacion|additional document|other document|supporting document|otros documentos|documento adicional|documentacion adicional|anexo|anexos)\b/;
+    const resumeRx = /\b(resume|cv|c\.v\.?|curriculum|curriculo|curriculum vitae|hoja de vida|vida laboral|sintesis curricular|adjuntar cv|subir cv|cargar cv|adjuntar curriculum|subir curriculum|cargar curriculum|adjuntar hoja de vida|subir hoja de vida|upload resume|attach resume|upload cv|attach cv|drop your resume|drop your cv|arrastra tu cv|selecciona tu cv|autofill with resume|autocompletar con cv|rellenar con cv)\b/;
 
-    const isNonResume = /\b(photo|photograph|picture|avatar|headshot|image|foto|fotografia|imagen|transcript|academic record|expediente|notas|diploma|degree certificate|certificate|certificado|portfolio|portafolio|work sample|muestra|writing sample|id card|identity|dni|nie|passport|pasaporte|visa|work permit|permiso de trabajo|driver.?s? license|carnet de conducir|reference|referencia|recommendation|recomendacion|additional document|other document|supporting document|otros documentos|documento adicional|anexo)\b/.test(blob);
-    if (isNonResume) return 'ignore';
+    // Check explicit field attributes before section/container context so a shared header
+    // like "Resume & Cover Letter" never misclassifies an explicit Resume/CV input.
+    if (shortCoverAttr || coverLetterRx.test(primaryBlob)) return 'cover_letter';
+    if (nonResumeRx.test(primaryBlob)) return 'ignore';
+    if (resumeRx.test(primaryBlob)) return 'resume';
 
-    // Positive signals (bilingual EN/ES) for resume/CV
-    const isResume = /\b(resume|cv|c\.v\.|curriculum|curriculo|curriculum vitae|hoja de vida|vida laboral|adjuntar cv|subir cv|cargar cv|upload resume|attach resume|autofill with resume|autocompletar con cv|rellenar con cv)\b/.test(blob);
-    if (isResume) return 'resume';
+    if (coverLetterRx.test(fullBlob)) return 'cover_letter';
+    if (nonResumeRx.test(fullBlob)) return 'ignore';
+    if (resumeRx.test(fullBlob)) return 'resume';
 
     // Fallback: if there is a single PDF-accepting file input on the page with no conflicting label
     const acceptsPdf = !accept || accept.includes('pdf') || accept.includes('doc') || accept.includes('*');

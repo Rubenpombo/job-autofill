@@ -1996,14 +1996,52 @@ test('Bilingual resume file input classification, ATS parsing indicators, and po
     'ignore'
   );
 
-  // 2. Negative guards (EN & ES)
+  // 2. Negative guards and attribute/section disambiguation (EN & ES)
   assert.equal(
     engine.classifyFileInput({ label: 'Cover Letter' }, 2),
     'cover_letter'
   );
   assert.equal(
+    engine.classifyFileInput({ id: 'cover-letter', name: 'job_application[cover_letter]' }, 2),
+    'cover_letter'
+  );
+  assert.equal(
+    engine.classifyFileInput({ id: 'coverLetterInput', dataTestId: 'coverLetter' }, 2),
+    'cover_letter'
+  );
+  assert.equal(
     engine.classifyFileInput({ label: 'Carta de presentacion' }, 2),
     'cover_letter'
+  );
+  assert.equal(
+    engine.classifyFileInput({ label: 'Carta de motivacion', id: 'carta-motivacion' }, 2),
+    'cover_letter'
+  );
+  // Shared section header mentioning both Resume and Cover Letter must NOT hijack explicit Resume input
+  assert.equal(
+    engine.classifyFileInput(
+      { label: 'Resume/CV *', id: 'resume', sectionHeader: 'Resume and Cover Letter' },
+      2
+    ),
+    'resume'
+  );
+  assert.equal(
+    engine.classifyFileInput(
+      { label: 'Adjuntar CV *', id: 'cvUpload', sectionHeader: 'CV y Carta de presentacion' },
+      2
+    ),
+    'resume'
+  );
+  assert.equal(
+    engine.classifyFileInput(
+      { label: 'Cover Letter', id: 'cover_letter', sectionHeader: 'Resume and Cover Letter' },
+      2
+    ),
+    'cover_letter'
+  );
+  assert.equal(
+    engine.classifyFileInput({ label: 'Recommendation letter / Carta de recomendacion' }, 2),
+    'ignore'
   );
   assert.equal(
     engine.classifyFileInput({ label: 'Academic Transcript / Expediente academico' }, 2),

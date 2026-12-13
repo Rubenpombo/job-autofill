@@ -252,6 +252,7 @@
     const parts = [];
     const type = (el.type || '').toLowerCase();
     const isChoiceInput = el.tagName.toLowerCase() === 'input' && (type === 'radio' || type === 'checkbox');
+    const isFileInput = el.tagName.toLowerCase() === 'input' && type === 'file';
 
     if (el.id) {
       const root = typeof el.getRootNode === 'function' ? el.getRootNode() : document;
@@ -335,7 +336,8 @@
       let secondaryFallback = '';
       let parent = el.parentElement;
       for (let depth = 0; depth < 7 && parent; depth++) {
-        if (countFormControls(parent) > 1) {
+        const hasMultipleFileInputs = isFileInput && parent.querySelectorAll('input[type="file"]:not([disabled])').length > 1;
+        if (countFormControls(parent) > 1 || hasMultipleFileInputs) {
           // Flat multi-control container: inspect immediately preceding non-control siblings
           let sib = el.previousElementSibling;
           for (let s = 0; s < 3 && sib; s++) {
@@ -406,7 +408,7 @@
       const container = el.closest(
         '[data-automation-id*="formField"], .field, .form-field, .form-group, .application-question, [role="group"], fieldset, [class*="field" i], [class*="question" i], [data-testid*="field"]'
       );
-      if (container) {
+      if (container && !(isFileInput && container.querySelectorAll('input[type="file"]:not([disabled])').length > 1)) {
         const labelEl = container.querySelector('label, legend, [data-automation-id*="label"], .label, .application-label, h3, h4');
         if (labelEl && !labelEl.contains(el) && !hasFormControls(labelEl)) {
           const txt = getCleanNodeText(labelEl, null);
@@ -1299,9 +1301,18 @@
     const pendingCount = (summary.pendingRequired || []).length;
     const parts = [`Job Autofill: ${summary.filled || 0} rellenados`];
     if (summary.corrected > 0) parts.push(`${summary.corrected} corregidos`);
-    if (summary.uploadedCv) parts.push(`CV: ${summary.uploadedCv}`);
+    if (summary.uploadedCv) {
+      parts.push(`CV: ${summary.uploadedCv}`);
+    } else if (summary.cvUpload && summary.cvUpload.status === 'failed') {
+      parts.push('CV: no se pudo adjuntar');
+    } else if (summary.cvUpload && summary.cvUpload.status === 'already_filled') {
+      parts.push('CV: ya adjunto');
+    }
     parts.push(pendingCount > 0 ? `${pendingCount} obligatorios pendientes` : 'Listo para revisar');
     text.textContent = parts.join(' | ');
+    if (summary.cvUpload && summary.cvUpload.status === 'failed') {
+      box.style.borderColor = '#dc2626';
+    }
 
     const clearBtn = document.createElement('button');
     clearBtn.type = 'button';
@@ -2437,13 +2448,45 @@
     return bytes;
   }
 
+  function findFileInputWrapper(input) {
+    if (!input) return null;
+    const matchSelector =
+      '[data-automation-id], [class*="upload" i], [class*="resume" i], [class*="cover" i], [class*="attach" i], [class*="file" i], [class*="dropzone" i], .field, .form-field, .application-question, fieldset, label';
+    let bestMatch = null;
+    let highestSingleWrapper = input.parentElement;
+    let curr = input.parentElement;
+    for (let depth = 0; depth < 6 && curr && curr !== document.body && curr !== document.documentElement; depth++) {
+      const fileCount = curr.querySelectorAll('input[type="file"]:not([disabled])').length;
+      if (fileCount > 1 || countFormControls(curr) > 1) {
+        break;
+      }
+      highestSingleWrapper = curr;
+      if (typeof curr.matches === 'function' && curr.matches(matchSelector)) {
+        bestMatch = curr;
+      }
+      if (curr.tagName === 'FORM' || curr.tagName === 'SECTION') {
+        break;
+      }
+      curr = curr.parentElement;
+    }
+    return bestMatch || highestSingleWrapper || input.parentElement;
+  }
+
   function buildFileInputMeta(input) {
-    const wrapper =
-      input.closest('[data-automation-id], [class*="upload"], [class*="resume"], [class*="dropzone"], fieldset, section, label') ||
-      input.parentElement;
-    const nearbyText = wrapper ? getCleanNodeText(wrapper, input).slice(0, 260) : '';
-    const sectionHeader = findSectionHeader(input);
-    const label = findAssociatedLabelText(input);
+    const wrapper = findFileInputWrapper(input);
+    const nearbyParts = [];
+    if (wrapper) {
+      const wrapperText = getCleanNodeText(wrapper, input);
+      if (wrapperText) nearbyParts.push(wrapperText);
+    }
+    const describedBy = getTextFromIds(input.getAttribute('aria-describedby'), input);
+    if (describedBy && !nearbyParts.includes(describedBy)) {
+      nearbyParts.push(describedBy);
+    }
+    const nearbyText = nearbyParts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 260);
+    const sectionCtx = extractSectionContext(input);
+    const sectionHeader = sectionCtx ? sectionCtx.sectionHeader : '';
+    const label = extractLabelText(input);
     return {
       label,
       ariaLabel: input.getAttribute('aria-label') || '',
@@ -2452,60 +2495,82 @@
       placeholder: input.getAttribute('placeholder') || '',
       accept: input.getAttribute('accept') || '',
       dataAutomationId: input.getAttribute('data-automation-id') || '',
+      dataTestId: input.getAttribute('data-testid') || '',
       sectionHeader,
       nearbyText
     };
   }
 
   function uploadResumeFile(filePayload, options) {
-    const engine = globalThis.JobAutofillEngine;
-    const opts = Object.assign({ overwrite: false }, options || {});
-    if (!filePayload || !filePayload.bytesBase64 || !filePayload.filename) {
-      return { uploaded: false, reason: 'missing_payload' };
-    }
-
-    const fileInputs = querySelectorAllDeep(document, 'input[type="file"]').filter((el) => !el.disabled);
-    if (fileInputs.length === 0) {
-      return { uploaded: false, reason: 'no_file_input' };
-    }
-
-    let targetInput = null;
-    for (const input of fileInputs) {
-      const meta = buildFileInputMeta(input);
-      const kind = engine.classifyFileInput(meta, fileInputs.length);
-      if (kind === 'resume') {
-        targetInput = input;
-        break;
+    try {
+      const engine = globalThis.JobAutofillEngine;
+      const opts = Object.assign({ overwrite: false }, options || {});
+      if (!filePayload || !filePayload.bytesBase64 || !filePayload.filename) {
+        return { uploaded: false, reason: 'missing_payload' };
       }
+
+      const fileInputs = querySelectorAllDeep(document, 'input[type="file"]').filter((el) => !el.disabled);
+      if (fileInputs.length === 0) {
+        return { uploaded: false, reason: 'no_file_input' };
+      }
+
+      const resumeCandidates = [];
+      for (const input of fileInputs) {
+        const meta = buildFileInputMeta(input);
+        const kind = engine.classifyFileInput(meta, fileInputs.length);
+        if (kind === 'resume') {
+          resumeCandidates.push(input);
+        }
+      }
+
+      if (resumeCandidates.length === 0) {
+        return { uploaded: false, reason: 'no_resume_input' };
+      }
+
+      const targetInput =
+        resumeCandidates.find((inp) => {
+          const w = findFileInputWrapper(inp);
+          return !inp.closest('[hidden]') && (isElementVisible(inp, true) || (w && isElementVisible(w, true)));
+        }) || resumeCandidates[0];
+
+      if (targetInput.files && targetInput.files.length > 0 && !opts.overwrite) {
+        return {
+          uploaded: false,
+          alreadyHasFile: true,
+          reason: 'already_has_file',
+          existingName: targetInput.files[0].name
+        };
+      }
+
+      const bytes = decodeBase64ToBytes(filePayload.bytesBase64);
+      const file = new File([bytes], filePayload.filename, {
+        type: filePayload.mimeType || 'application/pdf',
+        lastModified: Date.now()
+      });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      targetInput.files = dt.files;
+      if (!targetInput.files || targetInput.files.length === 0) {
+        return { uploaded: false, reason: 'assign_failed' };
+      }
+      targetInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      targetInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+
+      const visualTarget = isElementVisible(targetInput, true)
+        ? targetInput
+        : targetInput.closest('label, [class*="dropzone"], [class*="upload"], [data-automation-id]') || targetInput.parentElement;
+      if (visualTarget) {
+        markElement(visualTarget, 'filled');
+      }
+
+      return { uploaded: true, filename: filePayload.filename };
+    } catch (err) {
+      return {
+        uploaded: false,
+        reason: 'upload_exception',
+        error: String(err && err.message ? err.message : err)
+      };
     }
-
-    if (!targetInput) {
-      return { uploaded: false, reason: 'no_resume_input' };
-    }
-
-    if (targetInput.files && targetInput.files.length > 0 && !opts.overwrite) {
-      return { uploaded: false, alreadyHasFile: true, existingName: targetInput.files[0].name };
-    }
-
-    const bytes = decodeBase64ToBytes(filePayload.bytesBase64);
-    const file = new File([bytes], filePayload.filename, {
-      type: filePayload.mimeType || 'application/pdf',
-      lastModified: Date.now()
-    });
-    const dt = new DataTransfer();
-    dt.items.add(file);
-    targetInput.files = dt.files;
-    targetInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    targetInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-
-    const visualTarget = isElementVisible(targetInput, true)
-      ? targetInput
-      : targetInput.closest('label, [class*="dropzone"], [class*="upload"], [data-automation-id]') || targetInput.parentElement;
-    if (visualTarget) {
-      markElement(visualTarget, 'filled');
-    }
-
-    return { uploaded: true, filename: filePayload.filename };
   }
 
   function snapshotControlValues() {
