@@ -33,6 +33,12 @@ async function getStoredProfile() {
   return globalThis.JobAutofillProfile.normalizeProfile(data[key]);
 }
 
+async function getStoredResume() {
+  const key = globalThis.JobAutofillProfile.RESUME_STORAGE_KEY;
+  const data = await chrome.storage.local.get(key);
+  return globalThis.JobAutofillProfile.normalizeStoredResume(data[key]);
+}
+
 function getSafeLoopbackBaseUrl(rawUrl) {
   const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
   if (!trimmed) return '';
@@ -276,88 +282,119 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
   const frameIds = await getInjectableFrameIds(tabId);
   const targetFrameIds = frameIds && frameIds.length > 0 ? frameIds : [0];
 
-  // Phase 1 & 2: Optional automatic CV detection/upload via Local Bridge + wait for ATS parser
+  // Phase 1 & 2: Optional automatic CV upload (Local Bridge priority, fallback to stored standard CV) + wait for ATS parser
   let uploadedCv = '';
   let atsWaitedMs = 0;
+  const storedResume = await getStoredResume();
   const bridgeBase = getSafeLoopbackBaseUrl(autoCfg.bridgeUrl);
+  const explicitStored = runOpts.selectedFileId === '__stored__';
+  const explicitBridge = Boolean(
+    runOpts.selectedFileId &&
+    runOpts.selectedFileId !== '__stored__' &&
+    runOpts.selectedFileId !== '__skip__'
+  );
   const shouldAttemptUpload =
-    Boolean(bridgeBase) &&
     runOpts.uploadResume !== false &&
-    (autoCfg.autoUploadResume !== false || Boolean(runOpts.selectedFileId));
+    runOpts.selectedFileId !== '__skip__' &&
+    (explicitStored ||
+      explicitBridge ||
+      (autoCfg.autoUploadResume !== false && (Boolean(bridgeBase) || Boolean(storedResume))));
 
   if (shouldAttemptUpload) {
     try {
       await showStatusToast(tabId, '1/3 Detectando y subiendo CV...');
-      let fileId = runOpts.selectedFileId || '';
-      let filename = runOpts.selectedFilename || '';
-      if (!fileId) {
-        const pageCtx = await getPageContextFromTab(tabId, tabUrl);
-        const matchResp = await bridgeMatch(profile, pageCtx);
-        if (matchResp && matchResp.ok && matchResp.best && matchResp.best.id) {
-          fileId = matchResp.best.id;
-          filename = matchResp.best.filename || 'resume.pdf';
+      let filePayload = null;
+
+      if (explicitStored && storedResume) {
+        filePayload = {
+          filename: storedResume.filename,
+          mimeType: storedResume.mimeType,
+          bytesBase64: storedResume.bytesBase64
+        };
+      } else if (bridgeBase && !explicitStored) {
+        try {
+          let fileId = explicitBridge ? runOpts.selectedFileId : '';
+          let filename = runOpts.selectedFilename || '';
+          if (!fileId) {
+            const pageCtx = await getPageContextFromTab(tabId, tabUrl);
+            const matchResp = await bridgeMatch(profile, pageCtx);
+            if (matchResp && matchResp.ok && matchResp.best && matchResp.best.id) {
+              fileId = matchResp.best.id;
+              filename = matchResp.best.filename || 'resume.pdf';
+            }
+          }
+          if (fileId) {
+            filePayload = await bridgeFetchFile(profile, fileId, filename);
+          }
+        } catch (bridgeFetchErr) {
+          console.warn('Job Autofill bridge resume fetch skipped:', bridgeFetchErr);
         }
       }
 
-      if (fileId) {
-        const filePayload = await bridgeFetchFile(profile, fileId, filename);
-        if (filePayload) {
-          let uploadedFrameId = null;
-          for (const fid of targetFrameIds) {
-            try {
-              const target = await ensureScriptsInjected(tabId, fid);
-              const upRes = await chrome.scripting.executeScript({
-                target,
-                func: (payload, opts) => {
-                  if (typeof window.__jobAutofillUploadResume === 'function') {
-                    return window.__jobAutofillUploadResume(payload, opts);
-                  }
-                  return { uploaded: false };
-                },
-                args: [filePayload, { overwrite: Boolean(runOpts.overwrite) }]
-              });
-              const r = Array.isArray(upRes) && upRes[0] ? upRes[0].result : null;
-              if (r && r.uploaded) {
-                uploadedCv = r.filename || filePayload.filename;
-                uploadedFrameId = fid;
-                break;
-              }
-            } catch (_frameErr) {
-              // Try next frame
-            }
-          }
+      if (!filePayload && !explicitBridge && storedResume) {
+        filePayload = {
+          filename: storedResume.filename,
+          mimeType: storedResume.mimeType,
+          bytesBase64: storedResume.bytesBase64
+        };
+      }
 
-          if (uploadedFrameId !== null) {
-            await showStatusToast(tabId, `2/3 Esperando parser del ATS (${uploadedCv})...`);
-            try {
-              const waitRes = await chrome.scripting.executeScript({
-                target: { tabId, frameIds: [uploadedFrameId] },
-                func: async (waitOpts) => {
-                  if (typeof window.__jobAutofillWaitForAts === 'function') {
-                    return await window.__jobAutofillWaitForAts(waitOpts);
-                  }
-                  return { waitedMs: 0 };
-                },
-                args: [
-                  {
-                    timeoutMs: Number(autoCfg.atsWaitTimeoutMs) || 12000,
-                    settleMs: Number(autoCfg.atsSettleMs) || 1400
-                  }
-                ]
-              });
-              const wr = Array.isArray(waitRes) && waitRes[0] ? waitRes[0].result : null;
-              if (wr && typeof wr.waitedMs === 'number') {
-                atsWaitedMs = wr.waitedMs;
-              }
-            } catch (_waitErr) {
-              // Proceed to autofill even if wait fails
+      if (filePayload) {
+        let uploadedFrameId = null;
+        for (const fid of targetFrameIds) {
+          try {
+            const target = await ensureScriptsInjected(tabId, fid);
+            const upRes = await chrome.scripting.executeScript({
+              target,
+              func: (payload, opts) => {
+                if (typeof window.__jobAutofillUploadResume === 'function') {
+                  return window.__jobAutofillUploadResume(payload, opts);
+                }
+                return { uploaded: false };
+              },
+              args: [filePayload, { overwrite: Boolean(runOpts.overwrite) }]
+            });
+            const r = Array.isArray(upRes) && upRes[0] ? upRes[0].result : null;
+            if (r && r.uploaded) {
+              uploadedCv = r.filename || filePayload.filename;
+              uploadedFrameId = fid;
+              break;
             }
+          } catch (_frameErr) {
+            // Try next frame
+          }
+        }
+
+        if (uploadedFrameId !== null) {
+          await showStatusToast(tabId, `2/3 Esperando parser del ATS (${uploadedCv})...`);
+          try {
+            const waitRes = await chrome.scripting.executeScript({
+              target: { tabId, frameIds: [uploadedFrameId] },
+              func: async (waitOpts) => {
+                if (typeof window.__jobAutofillWaitForAts === 'function') {
+                  return await window.__jobAutofillWaitForAts(waitOpts);
+                }
+                return { waitedMs: 0 };
+              },
+              args: [
+                {
+                  timeoutMs: Number(autoCfg.atsWaitTimeoutMs) || 12000,
+                  settleMs: Number(autoCfg.atsSettleMs) || 1400
+                }
+              ]
+            });
+            const wr = Array.isArray(waitRes) && waitRes[0] ? waitRes[0].result : null;
+            if (wr && typeof wr.waitedMs === 'number') {
+              atsWaitedMs = wr.waitedMs;
+            }
+          } catch (_waitErr) {
+            // Proceed to autofill even if wait fails
           }
         }
       }
       await showStatusToast(tabId, '3/3 Rellenando campos y corrigiendo...');
-    } catch (bridgeErr) {
-      console.warn('Job Autofill bridge step skipped:', bridgeErr);
+    } catch (uploadErr) {
+      console.warn('Job Autofill resume upload step skipped:', uploadErr);
     }
   }
 

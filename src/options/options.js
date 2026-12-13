@@ -2,8 +2,11 @@
   'use strict';
 
   const STORAGE_KEY = globalThis.JobAutofillProfile.STORAGE_KEY;
+  const RESUME_STORAGE_KEY = globalThis.JobAutofillProfile.RESUME_STORAGE_KEY;
+  const MAX_STORED_RESUME_BYTES = globalThis.JobAutofillProfile.MAX_STORED_RESUME_BYTES || 5 * 1024 * 1024;
   const DEFAULT_PROFILE = globalThis.JobAutofillProfile.DEFAULT_PROFILE;
   const normalizeProfile = globalThis.JobAutofillProfile.normalizeProfile;
+  const normalizeStoredResume = globalThis.JobAutofillProfile.normalizeStoredResume;
 
   const form = document.getElementById('profileForm');
   const rulesContainer = document.getElementById('rulesContainer');
@@ -19,6 +22,53 @@
   const importFile = document.getElementById('importFile');
   const testBridgeBtn = document.getElementById('testBridgeBtn');
   const bridgeTestStatus = document.getElementById('bridgeTestStatus');
+  const bridgeDetails = document.getElementById('bridgeDetails');
+  const uploadResumeBtn = document.getElementById('uploadResumeBtn');
+  const reparseResumeBtn = document.getElementById('reparseResumeBtn');
+  const deleteResumeBtn = document.getElementById('deleteResumeBtn');
+  const resumeUploadInput = document.getElementById('resumeUploadInput');
+  const storedResumeBox = document.getElementById('storedResumeBox');
+  const overwriteFromCvToggle = document.getElementById('overwriteFromCvToggle');
+  const cvParseReport = document.getElementById('cvParseReport');
+
+  const FIELD_LABELS = {
+    'personal.firstName': 'Nombre',
+    'personal.middleName': 'Segundo nombre',
+    'personal.firstSurname': 'Primer apellido',
+    'personal.secondSurname': 'Segundo apellido',
+    'personal.email': 'Email',
+    'personal.phoneCountryCode': 'Prefijo telefonico',
+    'personal.phoneNumber': 'Telefono',
+    'personal.phoneCountryNameEn': 'Pais telefono (EN)',
+    'personal.phoneCountryNameEs': 'Pais telefono (ES)',
+    'personal.linkedin': 'LinkedIn',
+    'personal.github': 'GitHub',
+    'personal.portfolio': 'Portfolio / Web',
+    'location.city': 'Ciudad',
+    'location.state': 'Region / Estado',
+    'location.postalCode': 'Codigo postal',
+    'location.countryEn': 'Pais (EN)',
+    'location.countryEs': 'Pais (ES)',
+    'location.countryIso': 'ISO pais',
+    'career.currentCompany': 'Empresa actual',
+    'career.currentTitle': 'Puesto actual',
+    'career.yearsOfExperience': 'Anos de experiencia',
+    'career.highestDegree': 'Nivel maximo completado',
+    'career.university': 'Universidad',
+    'career.fieldOfStudy': 'Especialidad',
+    'career.graduationYear': 'Ano graduacion',
+    'career.expectedDegree': 'Estudio esperado',
+    'career.expectedUniversity': 'Universidad esperada',
+    'career.expectedFieldOfStudy': 'Especialidad esperada',
+    'career.expectedGraduationYear': 'Ano previsto',
+    'career.gpa': 'Nota media / GPA',
+    'career.englishLevel': 'Nivel de ingles',
+    'career.spanishLevel': 'Nivel de espanol',
+    experience: 'Historial laboral',
+    education: 'Historial academico'
+  };
+
+  let currentStoredResume = null;
 
   const FIELD_MAP = {
     personal: [
@@ -190,6 +240,120 @@
       const edus = Array.isArray(profile.education) ? profile.education : [];
       for (const edu of edus) addEducationCard(edu);
     }
+
+    if (bridgeDetails && profile.automation && profile.automation.bridgeUrl) {
+      bridgeDetails.open = true;
+    }
+  }
+
+  function bytesToBase64(bytes) {
+    const chunkSize = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  function base64ToBytes(base64) {
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  function formatBytes(size) {
+    if (!Number.isFinite(size) || size <= 0) return '0 KB';
+    if (size < 1024) return `${size} B`;
+    if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+    return `${(size / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function renderStoredResume(stored) {
+    currentStoredResume = stored || null;
+    if (!storedResumeBox) return;
+    if (!currentStoredResume) {
+      storedResumeBox.textContent = 'No hay ningun CV guardado todavia.';
+      storedResumeBox.className = 'cv-status-box muted';
+      if (uploadResumeBtn) uploadResumeBtn.textContent = 'Subir CV';
+      if (reparseResumeBtn) reparseResumeBtn.classList.add('hidden');
+      if (deleteResumeBtn) deleteResumeBtn.classList.add('hidden');
+      return;
+    }
+    const dateTxt = currentStoredResume.updatedAt
+      ? new Date(currentStoredResume.updatedAt).toLocaleDateString()
+      : '';
+    storedResumeBox.textContent = `CV guardado: ${currentStoredResume.filename} (${formatBytes(currentStoredResume.size)})${dateTxt ? ' - ' + dateTxt : ''}`;
+    storedResumeBox.className = 'cv-status-box has-file';
+    if (uploadResumeBtn) uploadResumeBtn.textContent = 'Cambiar CV';
+    if (reparseResumeBtn) reparseResumeBtn.classList.remove('hidden');
+    if (deleteResumeBtn) deleteResumeBtn.classList.remove('hidden');
+  }
+
+  function showCvReport(message, variant) {
+    if (!cvParseReport) return;
+    cvParseReport.textContent = message;
+    cvParseReport.className = 'cv-report' + (variant ? ' ' + variant : '');
+  }
+
+  function highlightAppliedFields(appliedFields) {
+    for (const el of form.querySelectorAll('.field-autofilled')) {
+      el.classList.remove('field-autofilled');
+    }
+    for (const fieldPath of appliedFields || []) {
+      const parts = fieldPath.split('.');
+      const id = parts.length === 2 ? parts[1] : '';
+      if (!id) continue;
+      const el = document.getElementById(id);
+      if (el) el.classList.add('field-autofilled');
+    }
+  }
+
+  async function runCvParseAndApply(bytes, filename, mimeType) {
+    const parser = globalThis.JobAutofillCvParser;
+    if (!parser || typeof parser.parseResumeFile !== 'function') {
+      showCvReport('CV guardado correctamente, pero el analizador local no esta disponible.', 'warn');
+      return;
+    }
+
+    try {
+      const parsed = await parser.parseResumeFile(bytes, filename, mimeType);
+      const currentProfile = collectForm();
+      const overwrite = Boolean(overwriteFromCvToggle && overwriteFromCvToggle.checked);
+      const merged = parser.mergeParsedCvIntoProfile(currentProfile, parsed.patch, { overwrite });
+
+      await chrome.storage.local.set({ [STORAGE_KEY]: merged.profile });
+      populateForm(merged.profile);
+      highlightAppliedFields(merged.appliedFields);
+
+      if (merged.appliedFields.length > 0) {
+        const readable = merged.appliedFields
+          .map((k) => FIELD_LABELS[k] || k)
+          .slice(0, 14);
+        const extra = merged.appliedFields.length > 14 ? ` (+${merged.appliedFields.length - 14} mas)` : '';
+        showCvReport(
+          `CV guardado y analizado localmente. Campos rellenados con alta certeza (${merged.appliedFields.length}): ${readable.join(', ')}${extra}. Revisa los campos marcados en verde y completa el resto (visado, preferencias, etc.).`,
+          ''
+        );
+      } else if (merged.skippedFields.length > 0) {
+        showCvReport(
+          `CV guardado (${filename}). Los ${merged.skippedFields.length} campos detectados ya estaban rellenos en tu perfil (activa "Sobrescribir" si quieres reemplazarlos).`,
+          'warn'
+        );
+      } else {
+        showCvReport(
+          `CV guardado (${filename}) para adjuntarlo en las ofertas, pero no se pudo extraer texto estructurado automaticamente (por ejemplo, si el PDF es una imagen escaneada). Puedes rellenar tus datos manualmente abajo.`,
+          'warn'
+        );
+      }
+    } catch (err) {
+      showCvReport(
+        `CV guardado (${filename}), pero hubo un error al extraer datos automaticamente: ${String(err && err.message ? err.message : err)}`,
+        'warn'
+      );
+    }
   }
 
   function collectForm() {
@@ -252,8 +416,9 @@
   }
 
   async function loadProfile() {
-    const data = await chrome.storage.local.get(STORAGE_KEY);
+    const data = await chrome.storage.local.get([STORAGE_KEY, RESUME_STORAGE_KEY]);
     populateForm(normalizeProfile(data[STORAGE_KEY]));
+    renderStoredResume(normalizeStoredResume(data[RESUME_STORAGE_KEY]));
   }
 
   form.addEventListener('submit', async (e) => {
@@ -325,6 +490,60 @@
       importFile.value = '';
     }
   });
+
+  if (uploadResumeBtn && resumeUploadInput) {
+    uploadResumeBtn.addEventListener('click', () => resumeUploadInput.click());
+
+    resumeUploadInput.addEventListener('change', async () => {
+      const file = resumeUploadInput.files && resumeUploadInput.files[0];
+      if (!file) return;
+      try {
+        if (file.size > MAX_STORED_RESUME_BYTES) {
+          showCvReport(
+            `El archivo supera el limite de ${formatBytes(MAX_STORED_RESUME_BYTES)} para almacenamiento local del navegador. Comprime el PDF e intentalo de nuevo.`,
+            'error'
+          );
+          return;
+        }
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        const stored = normalizeStoredResume({
+          filename: file.name || 'resume.pdf',
+          mimeType: file.type || (file.name.toLowerCase().endsWith('.docx')
+            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            : file.name.toLowerCase().endsWith('.txt')
+              ? 'text/plain'
+              : 'application/pdf'),
+          size: bytes.byteLength,
+          updatedAt: new Date().toISOString(),
+          bytesBase64: bytesToBase64(bytes)
+        });
+        await chrome.storage.local.set({ [RESUME_STORAGE_KEY]: stored });
+        renderStoredResume(stored);
+        await runCvParseAndApply(bytes, stored.filename, stored.mimeType);
+      } catch (err) {
+        showCvReport('Error al guardar el CV: ' + String(err && err.message ? err.message : err), 'error');
+      } finally {
+        resumeUploadInput.value = '';
+      }
+    });
+  }
+
+  if (reparseResumeBtn) {
+    reparseResumeBtn.addEventListener('click', async () => {
+      if (!currentStoredResume || !currentStoredResume.bytesBase64) return;
+      const bytes = base64ToBytes(currentStoredResume.bytesBase64);
+      await runCvParseAndApply(bytes, currentStoredResume.filename, currentStoredResume.mimeType);
+    });
+  }
+
+  if (deleteResumeBtn) {
+    deleteResumeBtn.addEventListener('click', async () => {
+      await chrome.storage.local.remove(RESUME_STORAGE_KEY);
+      renderStoredResume(null);
+      showCvReport('CV guardado eliminado del almacenamiento local.', 'warn');
+    });
+  }
 
   await loadProfile();
 })();

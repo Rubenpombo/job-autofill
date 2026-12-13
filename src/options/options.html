@@ -21,6 +21,33 @@
     </header>
 
     <form id="profileForm">
+      <section class="card cv-card">
+        <div class="section-header">
+          <div>
+            <h2>CV estandar y autocompletado rapido</h2>
+            <p class="muted">Sube tu CV una sola vez (PDF, DOCX o TXT). Se guarda localmente en tu navegador para adjuntarlo en las ofertas y rellena automaticamente los campos seguros de tu perfil.</p>
+          </div>
+          <div class="cv-actions">
+            <button type="button" id="uploadResumeBtn" class="btn-primary">Subir CV</button>
+            <button type="button" id="reparseResumeBtn" class="btn-secondary hidden">Re-analizar CV</button>
+            <button type="button" id="deleteResumeBtn" class="btn-remove hidden">Eliminar CV</button>
+            <input type="file" id="resumeUploadInput" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" hidden>
+          </div>
+        </div>
+        <div id="storedResumeBox" class="cv-status-box muted">No hay ningun CV guardado todavia.</div>
+        <div class="cv-options">
+          <label class="checkbox-row">
+            <input type="checkbox" id="autoUploadResume">
+            <span>Subir automaticamente el CV en las ofertas antes de rellenar campos</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="overwriteFromCvToggle">
+            <span>Sobrescribir campos ya rellenos al analizar el CV (por defecto solo completa campos vacios)</span>
+          </label>
+        </div>
+        <div id="cvParseReport" class="cv-report hidden"></div>
+      </section>
+
       <section class="card">
         <h2>Datos personales y contacto</h2>
         <div class="grid">
@@ -317,38 +344,41 @@
       </section>
 
       <section class="card">
-        <h2>Flujo post-CV y Local Bridge (opcional)</h2>
-        <p class="muted">Permite corregir automaticamente campos que el parser del ATS rellena mal y conectar un servicio local (<code>127.0.0.1</code>) para detectar y subir tu CV automaticamente.</p>
+        <h2>Correccion post-CV y automatizacion</h2>
+        <p class="muted">Tras subir tu CV en un portal (automatica o manualmente), corrige campos clave que los ATS suelen parsear mal (dos apellidos, telefono, URLs o ubicacion).</p>
         <div class="grid">
           <label class="full checkbox-row">
             <input type="checkbox" id="correctParsedCoreFields">
             <span>Corregir campos clave mal parseados por el ATS (apellidos, telefono, URLs, ubicacion) sin sobrescribir experiencia ni respuestas abiertas</span>
           </label>
-          <label>URL del Local Bridge (solo 127.0.0.1 / localhost)
-            <input type="url" id="bridgeUrl" placeholder="Ej. http://127.0.0.1:48123">
-          </label>
-          <label>Token local opcional (X-Bridge-Token)
-            <input type="password" id="bridgeToken" placeholder="Opcional">
-          </label>
-          <label>Tiempo maximo de espera al parser ATS (ms)
-            <input type="number" id="atsWaitTimeoutMs" min="2000" max="30000" step="500" placeholder="12000">
-          </label>
-          <label>Tiempo de estabilizacion tras mutar campos (ms)
-            <input type="number" id="atsSettleMs" min="500" max="5000" step="100" placeholder="1400">
-          </label>
-          <label class="full checkbox-row">
-            <input type="checkbox" id="autoUploadResume">
-            <span>Detectar y subir automaticamente el CV desde el bridge antes de rellenar campos</span>
-          </label>
-          <label class="full checkbox-row">
-            <input type="checkbox" id="enableSubmittedEvent">
-            <span>Mostrar boton opcional en el popup para notificar el envio al bridge local</span>
-          </label>
-          <div class="full" style="display:flex;align-items:center;gap:10px;">
-            <button type="button" id="testBridgeBtn" class="btn-secondary">Probar conexion</button>
-            <span id="bridgeTestStatus" class="muted"></span>
-          </div>
         </div>
+
+        <details id="bridgeDetails" class="advanced-details">
+          <summary>Avanzado: Local Bridge (opcional, para multiples CVs y carpetas locales)</summary>
+          <p class="muted" style="margin: 8px 0 12px;">Solo necesario si ejecutas tu propio servidor local en <code>127.0.0.1</code> para elegir entre varios CVs por empresa/rol o cargar snippets. Si tiene coincidencia, tiene prioridad sobre el CV estandar guardado.</p>
+          <div class="grid">
+            <label>URL del Local Bridge (solo 127.0.0.1 / localhost)
+              <input type="url" id="bridgeUrl" placeholder="Ej. http://127.0.0.1:48123">
+            </label>
+            <label>Token local opcional (X-Bridge-Token)
+              <input type="password" id="bridgeToken" placeholder="Opcional">
+            </label>
+            <label>Tiempo maximo de espera al parser ATS (ms)
+              <input type="number" id="atsWaitTimeoutMs" min="2000" max="30000" step="500" placeholder="12000">
+            </label>
+            <label>Tiempo de estabilizacion tras mutar campos (ms)
+              <input type="number" id="atsSettleMs" min="500" max="5000" step="100" placeholder="1400">
+            </label>
+            <label class="full checkbox-row">
+              <input type="checkbox" id="enableSubmittedEvent">
+              <span>Mostrar boton opcional en el popup para notificar el envio al bridge local</span>
+            </label>
+            <div class="full" style="display:flex;align-items:center;gap:10px;">
+              <button type="button" id="testBridgeBtn" class="btn-secondary">Probar conexion</button>
+              <span id="bridgeTestStatus" class="muted"></span>
+            </div>
+          </div>
+        </details>
       </section>
 
       <section class="card">
@@ -370,6 +400,7 @@
   </main>
 
   <script src="../core/profile.js"></script>
+  <script src="../core/cv_parser.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

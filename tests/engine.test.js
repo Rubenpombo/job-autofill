@@ -2,8 +2,10 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { DEFAULT_PROFILE, normalizeProfile } = require('../src/core/profile.js');
+const zlib = require('node:zlib');
+const { DEFAULT_PROFILE, normalizeProfile, normalizeStoredResume } = require('../src/core/profile.js');
 const engine = require('../src/core/engine.js');
+const cvParser = require('../src/core/cv_parser.js');
 
 const sampleProfile = normalizeProfile({
   personal: {
@@ -2161,4 +2163,238 @@ test('Repeatable experience[] and education[] classification and resolution (EN/
   const clean = normalizeProfile({});
   assert.deepEqual(clean.experience, []);
   assert.deepEqual(clean.education, []);
+});
+
+function buildMinimalZip(files) {
+  // Pure JS ZIP builder (deflate-raw) for testing DOCX extraction
+  const localChunks = [];
+  const centralChunks = [];
+  let offset = 0;
+
+  for (const f of files) {
+    const nameBuf = Buffer.from(f.name, 'utf8');
+    const rawBuf = Buffer.from(f.content, 'utf8');
+    const compBuf = zlib.deflateRawSync(rawBuf);
+
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt16LE(0, 6);
+    lh.writeUInt16LE(8, 8); // deflate
+    lh.writeUInt32LE(compBuf.length, 18);
+    lh.writeUInt32LE(rawBuf.length, 22);
+    lh.writeUInt16LE(nameBuf.length, 26);
+    lh.writeUInt16LE(0, 28);
+
+    localChunks.push(lh, nameBuf, compBuf);
+
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(0, 8);
+    cd.writeUInt16LE(8, 10);
+    cd.writeUInt32LE(compBuf.length, 20);
+    cd.writeUInt32LE(rawBuf.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt16LE(0, 30);
+    cd.writeUInt16LE(0, 32);
+    cd.writeUInt32LE(offset, 42);
+
+    centralChunks.push(cd, nameBuf);
+    offset += lh.length + nameBuf.length + compBuf.length;
+  }
+
+  const cdBuf = Buffer.concat(centralChunks);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return new Uint8Array(Buffer.concat([...localChunks, cdBuf, eocd]));
+}
+
+test('Stored resume normalization and local CV parser (EN/ES text, PDF FlateDecode + URI, DOCX, safe merge)', async () => {
+  // 1. normalizeStoredResume
+  assert.equal(normalizeStoredResume(null), null);
+  assert.equal(normalizeStoredResume({ filename: 'cv.pdf' }), null);
+  const stored = normalizeStoredResume({
+    filename: 'CV_Alex_Garcia.pdf',
+    mimeType: 'application/pdf',
+    size: 4096,
+    updatedAt: '2026-12-13T10:00:00.000Z',
+    bytesBase64: 'JVBERi0xLjQ='
+  });
+  assert.equal(stored.filename, 'CV_Alex_Garcia.pdf');
+  assert.equal(stored.size, 4096);
+
+  // 2. Bilingual English CV text extraction
+  const enCvText = [
+    'Alex M. Carter',
+    'Senior Software Engineer',
+    'London, United Kingdom | +44 7700 900123 | alex.carter@example.org',
+    'linkedin.com/in/alex-carter-dev | github.com/alexcarter | https://alexcarter.dev',
+    '',
+    'Experience',
+    'Senior Software Engineer | Acme Cloud | Sep 2023 - Present',
+    '- Built distributed backend APIs.',
+    'Software Engineer | Beta Systems | Jan 2021 - Aug 2023',
+    '- Delivered analytics pipelines.',
+    '',
+    'Education',
+    'MSc in Artificial Intelligence - University of Example | 2025 - 2027 (Expected)',
+    'BSc in Computer Science - Polytechnic University of Example | 2017 - 2021',
+    '- GPA: 3.9/4.0',
+    '',
+    'Languages',
+    'English: Native | Spanish: B2'
+  ].join('\n');
+
+  const enPatch = cvParser.parseCvTextToProfilePatch(enCvText, []);
+  assert.equal(enPatch.personal.firstName, 'Alex');
+  assert.equal(enPatch.personal.middleName, 'M');
+  assert.equal(enPatch.personal.firstSurname, 'Carter');
+  assert.equal(enPatch.personal.email, 'alex.carter@example.org');
+  assert.equal(enPatch.personal.phoneCountryCode, '+44');
+  assert.equal(enPatch.personal.phoneNumber, '7700900123');
+  assert.equal(enPatch.personal.phoneCountryNameEn, 'United Kingdom');
+  assert.equal(enPatch.personal.linkedin, 'https://www.linkedin.com/in/alex-carter-dev');
+  assert.equal(enPatch.personal.github, 'https://github.com/alexcarter');
+  assert.equal(enPatch.personal.portfolio, 'https://alexcarter.dev');
+  assert.equal(enPatch.location.city, 'London');
+  assert.equal(enPatch.location.countryEn, 'United Kingdom');
+  assert.equal(enPatch.location.countryIso, 'GB');
+  assert.equal(enPatch.career.englishLevel, 'Native');
+  assert.equal(enPatch.career.spanishLevel, 'B2');
+  assert.equal(enPatch.career.highestDegree, 'bachelors');
+  assert.equal(enPatch.career.graduationYear, '2021');
+  assert.equal(enPatch.career.gpa, '3.9/4.0');
+  assert.equal(enPatch.career.expectedDegree, 'masters');
+  assert.equal(enPatch.career.expectedGraduationYear, '2027');
+  assert.equal(enPatch.career.currentCompany, 'Acme Cloud');
+  assert.equal(enPatch.career.currentTitle, 'Senior Software Engineer');
+  assert.equal(enPatch.experience.length, 2);
+  assert.equal(enPatch.experience[0].current, true);
+  assert.equal(enPatch.education.length, 2);
+
+  // 3. Bilingual Spanish CV text extraction (ALL CAPS two surnames + postal code)
+  const esCvText = [
+    'Curriculum Vitae',
+    'ALEX GARCIA LOPEZ',
+    '28001 Madrid, Espana | +34 600 123 456 | alex.garcia@example.es',
+    '',
+    'Experiencia Laboral',
+    'Ingeniero de Datos - Acme Analytics | Ene 2024 - Actualidad',
+    '',
+    'Formacion Academica',
+    'Grado en Ingenieria Informatica - Universidad de Ejemplo | 2020 - 2024',
+    'Nota media: 8.7/10',
+    '',
+    'Idiomas',
+    'Espanol: Nativo',
+    'Ingles: Avanzado (C1)'
+  ].join('\n');
+
+  const esPatch = cvParser.parseCvTextToProfilePatch(esCvText, []);
+  assert.equal(esPatch.personal.firstName, 'Alex');
+  assert.equal(esPatch.personal.firstSurname, 'Garcia');
+  assert.equal(esPatch.personal.secondSurname, 'Lopez');
+  assert.equal(esPatch.personal.phoneCountryCode, '+34');
+  assert.equal(esPatch.personal.phoneNumber, '600123456');
+  assert.equal(esPatch.personal.phoneCountryNameEs, 'Espana');
+  assert.equal(esPatch.location.postalCode, '28001');
+  assert.equal(esPatch.location.city, 'Madrid');
+  assert.equal(esPatch.location.countryIso, 'ES');
+  assert.equal(esPatch.career.spanishLevel, 'Native');
+  assert.equal(esPatch.career.englishLevel, 'C1');
+  assert.equal(esPatch.career.highestDegree, 'bachelors');
+  assert.equal(esPatch.career.graduationYear, '2024');
+  assert.equal(esPatch.career.currentCompany, 'Acme Analytics');
+
+  // 4. Negative guards: job title header is not a name, Remote is not a city, sensitive screening untouched
+  const guardedPatch = cvParser.parseCvTextToProfilePatch(
+    'Software Engineer\nRemote, Spain\nalex@example.com',
+    []
+  );
+  assert.equal(guardedPatch.personal.firstName, undefined);
+  assert.equal(guardedPatch.location.city, undefined);
+  assert.equal(guardedPatch.location.countryIso, 'ES');
+  assert.equal(guardedPatch.screening, undefined);
+
+  // 5. Real compressed PDF (FlateDecode + /URI link annotations)
+  const pdfContent = 'BT /F1 12 Tf 72 720 Td (Alex Garcia Lopez) Tj 0 -16 Td (Madrid, Spain | +34 611 222 333) Tj 0 -16 Td (LinkedIn | GitHub) Tj ET';
+  const compressedPdfStream = zlib.deflateSync(Buffer.from(pdfContent, 'latin1'));
+  const pdfBuf = Buffer.concat([
+    Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Annot /A << /URI (mailto:alex.pdf@example.com) >> >>\nendobj\n', 'latin1'),
+    Buffer.from('2 0 obj\n<< /Type /Annot /A << /URI (https://www.linkedin.com/in/alex-pdf) >> >>\nendobj\n', 'latin1'),
+    Buffer.from('3 0 obj\n<< /Type /Annot /A << /URI (https://github.com/alexpdf) >> >>\nendobj\n', 'latin1'),
+    Buffer.from(`4 0 obj\n<< /Length ${compressedPdfStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+    compressedPdfStream,
+    Buffer.from('\nendstream\nendobj\n%%EOF', 'latin1')
+  ]);
+
+  const parsedPdf = await cvParser.parseResumeFile(new Uint8Array(pdfBuf), 'resume.pdf', 'application/pdf');
+  assert.equal(parsedPdf.patch.personal.firstName, 'Alex');
+  assert.equal(parsedPdf.patch.personal.firstSurname, 'Garcia');
+  assert.equal(parsedPdf.patch.personal.secondSurname, 'Lopez');
+  assert.equal(parsedPdf.patch.personal.email, 'alex.pdf@example.com');
+  assert.equal(parsedPdf.patch.personal.linkedin, 'https://www.linkedin.com/in/alex-pdf');
+  assert.equal(parsedPdf.patch.personal.github, 'https://github.com/alexpdf');
+  assert.equal(parsedPdf.patch.location.city, 'Madrid');
+
+  // 6. Real DOCX (ZIP + deflated word/document.xml + rels hyperlinks)
+  const docxBytes = buildMinimalZip([
+    {
+      name: 'word/document.xml',
+      content:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<w:document><w:body>' +
+        '<w:p><w:r><w:t>Alex Rivera</w:t></w:r></w:p>' +
+        '<w:p><w:r><w:t>Berlin, Germany | +49 151 23456789 | alex.rivera@example.de</w:t></w:r></w:p>' +
+        '<w:p><w:r><w:t>Languages</w:t></w:r></w:p>' +
+        '<w:p><w:r><w:t>English: C1</w:t></w:r></w:p>' +
+        '</w:body></w:document>'
+    },
+    {
+      name: 'word/_rels/document.xml.rels',
+      content:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<Relationships><Relationship Id="rId1" Target="https://github.com/alexrivera"/></Relationships>'
+    }
+  ]);
+
+  const parsedDocx = await cvParser.parseResumeFile(
+    docxBytes,
+    'resume.docx',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  );
+  assert.equal(parsedDocx.patch.personal.firstName, 'Alex');
+  assert.equal(parsedDocx.patch.personal.firstSurname, 'Rivera');
+  assert.equal(parsedDocx.patch.personal.email, 'alex.rivera@example.de');
+  assert.equal(parsedDocx.patch.personal.phoneCountryCode, '+49');
+  assert.equal(parsedDocx.patch.personal.github, 'https://github.com/alexrivera');
+  assert.equal(parsedDocx.patch.location.city, 'Berlin');
+  assert.equal(parsedDocx.patch.location.countryIso, 'DE');
+  assert.equal(parsedDocx.patch.career.englishLevel, 'C1');
+
+  // 7. Safe merge preserves existing values + bridge config when overwrite=false, updates when overwrite=true
+  const existing = normalizeProfile({
+    personal: { firstName: 'ManualName' },
+    screening: { authorizedToWork: 'yes', requireSponsorship: 'no' },
+    automation: { bridgeUrl: 'http://127.0.0.1:48123' }
+  });
+  const mergedNoOverwrite = cvParser.mergeParsedCvIntoProfile(existing, esPatch, { overwrite: false });
+  assert.equal(mergedNoOverwrite.profile.personal.firstName, 'ManualName');
+  assert.equal(mergedNoOverwrite.profile.personal.firstSurname, 'Garcia');
+  assert.equal(mergedNoOverwrite.profile.screening.authorizedToWork, 'yes');
+  assert.equal(mergedNoOverwrite.profile.automation.bridgeUrl, 'http://127.0.0.1:48123');
+  assert.ok(mergedNoOverwrite.skippedFields.includes('personal.firstName'));
+  assert.ok(mergedNoOverwrite.appliedFields.includes('personal.firstSurname'));
+
+  const mergedOverwrite = cvParser.mergeParsedCvIntoProfile(existing, esPatch, { overwrite: true });
+  assert.equal(mergedOverwrite.profile.personal.firstName, 'Alex');
+  assert.equal(mergedOverwrite.profile.screening.authorizedToWork, 'yes');
+  assert.equal(mergedOverwrite.profile.automation.bridgeUrl, 'http://127.0.0.1:48123');
 });

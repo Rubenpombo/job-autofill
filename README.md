@@ -9,8 +9,9 @@ Extension Manifest V3 para Chrome y Brave que rellena formularios de empleo en e
 - Formatea el telefono segun tenga selector de prefijo al lado, `maxlength` o `pattern`, con selector manual de formato en el popup.
 - Rellena desplegables nativos, selectores ARIA personalizados, radios, checkboxes, bloques de idiomas, bloques repetibles de historial laboral/academico y preguntas habituales de screening o EEO.
 - Permite definir reglas propias (`palabra1|palabra2 -> respuesta`) y exportar o importar tu perfil en JSON.
+- **CV estandar integrado con analisis ATS 100% local**: sube tu CV una sola vez (PDF, DOCX o TXT) en las opciones de la extension. Se guarda en `chrome.storage.local` para adjuntarlo automaticamente en cada oferta y rellena los campos seguros de tu perfil (nombre, email, telefono, enlaces, ubicacion, idiomas, educacion y experiencia) sin tocar preguntas sensibles.
 - Incluye modo de correccion post-ATS para arreglar campos clave mal parseados tras subir el CV (dos apellidos, telefono, URLs, ubicacion) sin sobrescribir experiencia ni respuestas abiertas.
-- Soporta un **Local Bridge opcional** (solo `127.0.0.1` / `localhost`, desactivado por defecto) para detectar y subir automaticamente tu CV local, esperar al parser interno del ATS, cargar snippets de respuestas y emitir eventos locales.
+- Opcionalmente (seccion Avanzado), soporta un **Local Bridge** (`127.0.0.1` / `localhost`, desactivado por defecto) para flujos avanzados con multiples CVs locales por empresa/rol o snippets de respuestas.
 - Ignora campos de contrasena, CAPTCHAs y casillas de newsletter/marketing. Nunca pulsa el boton de envio y marca en verde lo rellenado y en ambar los campos obligatorios que falten.
 
 ## Instalacion y uso
@@ -18,10 +19,11 @@ Extension Manifest V3 para Chrome y Brave que rellena formularios de empleo en e
 1. Descarga o clona este repositorio.
 2. Abre `chrome://extensions` o `brave://extensions` y activa el Modo de desarrollador.
 3. Pulsa "Cargar descomprimida" y selecciona la carpeta del proyecto.
-4. Haz clic en el icono de la extension, abre "Configurar perfil", rellena tus datos y guarda.
-5. En una oferta de empleo, sube primero tu CV y despues pulsa `Alt+Shift+F` (o abre el popup y haz clic en "Rellenar formulario").
+4. Haz clic en el icono de la extension, abre **"Configurar perfil"** y sube tu **CV estandar (PDF, DOCX o TXT)** en la tarjeta superior. La extension lo guardara localmente y rellenara automaticamente los campos seguros de tu perfil.
+5. Revisa los datos extraidos, completa las preguntas restantes (autorizacion de trabajo, visado, preferencias, etc.) y pulsa **"Guardar perfil"**.
+6. En cualquier oferta de empleo, pulsa `Alt+Shift+F` (o abre el popup y haz clic en **"Rellenar formulario"**). La extension adjuntara automaticamente tu CV guardado, esperara al parser del ATS del portal, corregira los campos mal parseados y completara el resto.
 
-La extension esta pensada para lanzarse tras adjuntar el CV en la candidatura, de forma que el sistema ATS nativo del portal ya haya rellenado la mayor parte de la informacion y la extension complete los campos restantes. Si el portal ha autocompletado mal algun dato desde tu CV, marca "Sobrescribir campos ya rellenos" en el popup y vuelve a ejecutarlo.
+Si prefieres adjuntar otro CV manualmente en una candidatura concreta, selecciona "No subir CV en esta ejecucion" en el popup (o sube tu archivo primero y luego lanza `Alt+Shift+F`). Si el portal autocompleto mal algun dato, marca "Sobrescribir campos ya rellenos" en el popup y vuelve a ejecutarlo.
 
 ## Tests
 

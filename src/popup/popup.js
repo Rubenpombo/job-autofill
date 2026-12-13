@@ -10,6 +10,7 @@
   const resultBox = document.getElementById('resultBox');
   const profileBadge = document.getElementById('profileBadge');
   const bridgeSection = document.getElementById('bridgeSection');
+  const cvSelectLabel = document.getElementById('cvSelectLabel');
   const cvSelect = document.getElementById('cvSelect');
   const snippetsBox = document.getElementById('snippetsBox');
   const notifySubmittedBtn = document.getElementById('notifySubmittedBtn');
@@ -18,14 +19,18 @@
 
   async function loadProfileAndBridge() {
     const key = globalThis.JobAutofillProfile.STORAGE_KEY;
-    const data = await chrome.storage.local.get(key);
+    const resumeKey = globalThis.JobAutofillProfile.RESUME_STORAGE_KEY;
+    const data = await chrome.storage.local.get([key, resumeKey]);
     const prof = globalThis.JobAutofillProfile.normalizeProfile(data[key]);
+    const storedResume = globalThis.JobAutofillProfile.normalizeStoredResume(data[resumeKey]);
     const hasCore = Boolean(prof.personal.firstName && prof.personal.email);
     profileBadge.textContent = hasCore ? 'Perfil listo' : 'Sin configurar';
     profileBadge.className = 'badge ' + (hasCore ? 'ready' : 'empty');
 
     const autoCfg = prof.automation || {};
     correctParsedToggle.checked = autoCfg.correctParsedCoreFields !== false;
+
+    let bridgeCandidatesLoaded = false;
 
     if (autoCfg.bridgeUrl) {
       const tab = await getActiveTab();
@@ -37,8 +42,10 @@
             tabUrl: tab.url || ''
           });
           if (matchResp && matchResp.ok && Array.isArray(matchResp.candidates)) {
+            bridgeCandidatesLoaded = true;
             matchedCandidates = matchResp.candidates;
             bridgeSection.classList.remove('hidden');
+            if (cvSelectLabel) cvSelectLabel.textContent = 'CV detectado (Local Bridge)';
             cvSelect.innerHTML = '';
             const noneOpt = document.createElement('option');
             noneOpt.value = '__skip__';
@@ -53,8 +60,17 @@
               opt.dataset.filename = c.filename || 'resume.pdf';
               cvSelect.appendChild(opt);
             }
+            if (storedResume) {
+              const storedOpt = document.createElement('option');
+              storedOpt.value = '__stored__';
+              storedOpt.textContent = `CV guardado: ${storedResume.filename}`;
+              storedOpt.dataset.filename = storedResume.filename;
+              cvSelect.appendChild(storedOpt);
+            }
             if (matchResp.best && matchResp.best.id) {
               cvSelect.value = matchResp.best.id;
+            } else if (storedResume && autoCfg.autoUploadResume !== false) {
+              cvSelect.value = '__stored__';
             }
 
             if (Array.isArray(matchResp.snippets) && matchResp.snippets.length > 0) {
@@ -95,6 +111,25 @@
           // Keep popup usable offline if local bridge is not running
         }
       }
+    }
+
+    if (!bridgeCandidatesLoaded && storedResume) {
+      bridgeSection.classList.remove('hidden');
+      if (cvSelectLabel) cvSelectLabel.textContent = 'CV guardado';
+      cvSelect.innerHTML = '';
+
+      const storedOpt = document.createElement('option');
+      storedOpt.value = '__stored__';
+      storedOpt.textContent = `Subir: ${storedResume.filename}`;
+      storedOpt.dataset.filename = storedResume.filename;
+      cvSelect.appendChild(storedOpt);
+
+      const noneOpt = document.createElement('option');
+      noneOpt.value = '__skip__';
+      noneOpt.textContent = 'No subir CV en esta ejecucion';
+      cvSelect.appendChild(noneOpt);
+
+      cvSelect.value = autoCfg.autoUploadResume !== false ? '__stored__' : '__skip__';
     }
   }
 

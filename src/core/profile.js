@@ -5,6 +5,8 @@
   'use strict';
 
   const STORAGE_KEY = 'jobAutofillProfileV1';
+  const RESUME_STORAGE_KEY = 'jobAutofillStoredResumeV1';
+  const MAX_STORED_RESUME_BYTES = 5 * 1024 * 1024; // 5 MB safe limit for chrome.storage.local
 
   const DEFAULT_PROFILE = {
     personal: {
@@ -148,10 +150,28 @@
     return merged;
   }
 
+  function normalizeStoredResume(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const filename = String(raw.filename || '').trim();
+    const bytesBase64 = String(raw.bytesBase64 || '').trim();
+    if (!filename || !bytesBase64) return null;
+    const size = Number(raw.size);
+    return {
+      filename,
+      mimeType: String(raw.mimeType || 'application/pdf').trim() || 'application/pdf',
+      size: Number.isFinite(size) && size >= 0 ? size : Math.floor((bytesBase64.length * 3) / 4),
+      updatedAt: String(raw.updatedAt || '').trim(),
+      bytesBase64
+    };
+  }
+
   const api = {
     STORAGE_KEY,
+    RESUME_STORAGE_KEY,
+    MAX_STORED_RESUME_BYTES,
     DEFAULT_PROFILE,
-    normalizeProfile
+    normalizeProfile,
+    normalizeStoredResume
   };
 
   root.JobAutofillProfile = api;
