@@ -1,6 +1,31 @@
-# Job Autofill Local (ES/EN)
+<p align="center">
+  <img src="docs/logo.png" alt="Job Autofill Local logo" width="128" height="128">
+</p>
+
+<h1 align="center">Job Autofill Local (ES/EN)</h1>
+
+<p align="center">
+  Rellena formularios de empleo en un clic, 100% en local y sin IA externa.<br>
+  <img alt="Manifest V3" src="https://img.shields.io/badge/Manifest-V3-2563eb">
+  <img alt="Chrome | Brave" src="https://img.shields.io/badge/Chrome%20%7C%20Brave-supported-16a34a">
+  <img alt="ES | EN" src="https://img.shields.io/badge/idiomas-ES%20%7C%20EN-334155">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-0f172a"></a>
+</p>
 
 Extension Manifest V3 para Chrome y Brave que rellena formularios de empleo en espanol e ingles de forma local y determinista. No usa IA externa ni envia datos fuera del navegador; tu perfil se guarda unicamente en `chrome.storage.local`.
+
+## Por que usarla
+
+<p align="center">
+  <img src="docs/use-case.png" alt="Caso de uso tipico: en lugar de escribir los mismos datos en cada portal de empleo, pulsas Alt+Shift+F y la extension rellena el formulario en local, marcando en verde lo completado y en ambar lo que debes revisar antes de enviar" width="860">
+</p>
+
+Cada portal de empleo (Workday, Greenhouse, Lever, Ashby...) pide los mismos datos con formatos distintos: nombre, email, telefono, CV, idiomas, experiencia y preguntas de screening. En vez de reescribirlos en cada candidatura:
+
+1. Guardas tu perfil y tu CV una sola vez, solo en tu navegador.
+2. En la oferta, pulsas `Alt+Shift+F` (o **"Rellenar formulario"** en el popup).
+3. La extension adjunta el CV y rellena los campos: en **verde** lo completado y en **ambar** los obligatorios que tienes que revisar.
+4. Revisas y pulsas **Enviar** tu mismo; la extension nunca envia la candidatura.
 
 ## Que hace
 
