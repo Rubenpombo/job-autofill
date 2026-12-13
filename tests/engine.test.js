@@ -95,11 +95,26 @@ test('Default profile has no personal data and leaves sensitive fields empty', (
   assert.equal(DEFAULT_PROFILE.career.university, '');
   assert.equal(DEFAULT_PROFILE.career.englishLevel, '');
   assert.equal(DEFAULT_PROFILE.career.spanishLevel, '');
+  assert.equal(DEFAULT_PROFILE.personal.pronouns, '');
+  assert.equal(DEFAULT_PROFILE.screening.gender, '');
   assert.equal(DEFAULT_PROFILE.screening.authorizedToWork, '');
   assert.equal(DEFAULT_PROFILE.screening.requireSponsorship, '');
+  assert.equal(DEFAULT_PROFILE.screening.veteranStatus, '');
+  assert.equal(DEFAULT_PROFILE.screening.disabilityStatus, '');
+  assert.equal(DEFAULT_PROFILE.screening.ethnicity, '');
   assert.equal(DEFAULT_PROFILE.screening.autoCheckPrivacyConsent, false);
 
   const emptyProfile = normalizeProfile(DEFAULT_PROFILE);
+  assert.equal(engine.resolveFieldValue('pronouns', emptyProfile, { tagName: 'select', label: 'Pronouns' }).value, '');
+  assert.deepEqual(engine.resolveFieldValue('pronouns', emptyProfile, { tagName: 'select', label: 'Pronouns' }).optionCandidates, []);
+  assert.equal(engine.resolveFieldValue('gender', emptyProfile, { tagName: 'select', label: 'Gender' }).value, '');
+  assert.deepEqual(engine.resolveFieldValue('gender', emptyProfile, { tagName: 'select', label: 'Gender' }).optionCandidates, []);
+  assert.equal(engine.resolveFieldValue('veteranStatus', emptyProfile, { tagName: 'select', label: 'Veteran status' }).value, '');
+  assert.deepEqual(engine.resolveFieldValue('veteranStatus', emptyProfile, { tagName: 'select', label: 'Veteran status' }).optionCandidates, []);
+  assert.equal(engine.resolveFieldValue('disabilityStatus', emptyProfile, { tagName: 'select', label: 'Disability status' }).value, '');
+  assert.deepEqual(engine.resolveFieldValue('disabilityStatus', emptyProfile, { tagName: 'select', label: 'Disability status' }).optionCandidates, []);
+  assert.equal(engine.resolveFieldValue('ethnicity', emptyProfile, { tagName: 'select', label: 'Race / Ethnicity' }).value, '');
+  assert.deepEqual(engine.resolveFieldValue('ethnicity', emptyProfile, { tagName: 'select', label: 'Race / Ethnicity' }).optionCandidates, []);
   assert.equal(engine.resolveFieldValue('authorizedToWork', emptyProfile, { tagName: 'select', label: 'Authorized to work?' }).value, '');
   assert.equal(engine.resolveFieldValue('requireSponsorship', emptyProfile, { tagName: 'select', label: 'Require sponsorship?' }).value, '');
   assert.equal(engine.resolveFieldValue('privacyConsent', emptyProfile, { tagName: 'input', type: 'checkbox', label: 'I accept the Privacy Policy' }).checked, false);
@@ -1199,10 +1214,10 @@ test('Visa sponsorship and work authorization tipo-test questions (Yes/No and de
   const descVisaRes = engine.resolveFieldValue('requireSponsorship', sampleProfile, descVisaField);
   assert.equal(engine.pickOptionForResolved(descVisaField.options, descVisaRes).value, 'none');
 
-  // Work authorization tipo-test formulations
+  // Work authorization tipo-test formulations (generic, country-neutral)
   const authQuestions = [
     'Are you legally authorized to work in the country where the role is located without visa sponsorship?',
-    'Do you currently have permission to work in Spain?',
+    'Do you currently have permission to work?',
     'Can you legally work in the country where this position is located?'
   ];
   for (const label of authQuestions) {
@@ -1603,11 +1618,11 @@ test('Semantic generalization for immigration/sponsorship and worked-before acro
   }
 
   const authorizedVariants = [
-    'Are you legally authorized to work in Spain without needing any immigration-related support or sponsorship?',
+    'Are you legally authorized to work without needing any immigration-related support or sponsorship?',
     'Can you begin employment here without requiring employer visa support?',
     'Are you legally permitted to work in the country and do not require visa sponsorship?',
     'Do you currently hold a valid work permit?',
-    'Estas habilitado para trabajar en Espana sin necesidad de apoyo migratorio o patrocinio?'
+    'Estas habilitado para trabajar sin necesidad de apoyo migratorio o patrocinio?'
   ];
 
   for (const label of authorizedVariants) {
@@ -3036,5 +3051,392 @@ test('Target job location vs residence (EN/ES): AiFi/Sysdig applying-for locatio
   ];
   for (const [field, expected] of residenceFields) {
     assert.equal(engine.classifyFieldRaw(field), expected, `Expected ${expected} for residence field: ${field.label}`);
+  }
+});
+
+test('Demographic unconfigured vs explicit prefer_not_to_say (EN/ES) and LGBTQ/sexual orientation isolation', () => {
+  // 1. Minimal profile with only name, surname, email leaves all demographic fields unconfigured
+  const minimalProfile = normalizeProfile({
+    personal: {
+      firstName: 'Alex',
+      firstSurname: 'García',
+      email: 'alex.garcia@example.com'
+    }
+  });
+
+  const demographicFields = [
+    {
+      kind: 'gender',
+      field: {
+        tagName: 'select',
+        name: 'eeo[gender]',
+        label: 'Gender',
+        options: [
+          { value: '', text: 'Select...' },
+          { value: 'm', text: 'Male' },
+          { value: 'f', text: 'Female' },
+          { value: 'd', text: 'Decline to self-identify' }
+        ]
+      }
+    },
+    {
+      kind: 'ethnicity',
+      field: {
+        tagName: 'select',
+        name: 'eeo[race]',
+        label: 'Race / Ethnicity',
+        options: [
+          { value: '', text: 'Select...' },
+          { value: 'w', text: 'White' },
+          { value: 'd', text: 'I prefer not to disclose' }
+        ]
+      }
+    },
+    {
+      kind: 'veteranStatus',
+      field: {
+        tagName: 'select',
+        name: 'eeo[veteran]',
+        label: 'Veteran Status',
+        options: [
+          { value: '', text: 'Select...' },
+          { value: 'n', text: 'I am not a protected veteran' },
+          { value: 'd', text: 'I do not wish to answer' }
+        ]
+      }
+    },
+    {
+      kind: 'disabilityStatus',
+      field: {
+        tagName: 'select',
+        label: 'Voluntary Self-Identification of Disability',
+        options: [
+          { value: '', text: 'Select...' },
+          { value: 'n', text: 'No, I do not have a disability' },
+          { value: 'd', text: 'I do not want to answer' }
+        ]
+      }
+    },
+    {
+      kind: 'pronouns',
+      field: {
+        tagName: 'select',
+        label: 'Pronombres',
+        options: [
+          { value: '', text: 'Selecciona...' },
+          { value: 'he', text: 'Él' },
+          { value: 'd', text: 'Prefiero no responder' }
+        ]
+      }
+    }
+  ];
+
+  for (const { kind, field } of demographicFields) {
+    assert.equal(engine.classifyFieldRaw(field), kind);
+    const res = engine.resolveFieldValue(kind, minimalProfile, field);
+    assert.equal(res.value, '', `Expected empty value for unconfigured ${kind}`);
+    assert.deepEqual(res.optionCandidates, [], `Expected empty candidates for unconfigured ${kind}`);
+    assert.equal(engine.pickOptionForResolved(field.options, res), null, `Must not select any option for unconfigured ${kind}`);
+  }
+
+  // 2. LGBTQ+ / sexual orientation / transgender prompts must never classify as gender
+  const lgbtqPrompts = [
+    {
+      tagName: 'select',
+      label: 'Do you identify as a member of the LGBTQ+ community? (Lesbian, Gay, Bisexual, Transgender, Queer)',
+      options: [
+        { value: '', text: 'Select...' },
+        { value: 'yes', text: 'Yes' },
+        { value: 'no', text: 'No' },
+        { value: 'decline', text: 'I do not wish to answer' }
+      ]
+    },
+    {
+      tagName: 'input',
+      type: 'radio',
+      label: 'Do you identify as transgender?',
+      options: [
+        { value: 'yes', text: 'Yes' },
+        { value: 'no', text: 'No' },
+        { value: 'decline', text: 'I do not wish to answer' }
+      ]
+    },
+    {
+      tagName: 'select',
+      label: 'Gender or Transgender Status',
+      options: [
+        { value: '', text: 'Select...' },
+        { value: 'yes', text: 'Yes' },
+        { value: 'no', text: 'No' },
+        { value: 'decline', text: 'Decline to self-identify' }
+      ]
+    },
+    {
+      tagName: 'select',
+      label: 'Sexual Orientation or Gender Identity',
+      options: [
+        { value: '', text: 'Select...' },
+        { value: 'decline', text: 'Prefer not to disclose' }
+      ]
+    },
+    { tagName: 'select', label: '¿Perteneces a la comunidad LGTBI+ / LGBTQ+?' },
+    { tagName: 'select', label: 'Orientación sexual' },
+    { tagName: 'select', label: '¿Te identificas como persona transgénero?' }
+  ];
+
+  const genderDeclineProfile = normalizeProfile({
+    screening: { gender: 'prefer_not_to_say' }
+  });
+  for (const field of lgbtqPrompts) {
+    const kind = engine.classifyFieldRaw(field);
+    assert.notEqual(kind, 'gender', `LGBTQ/orientation prompt must not classify as gender: ${field.label}`);
+    assert.equal(kind, 'customCheck');
+    assert.equal(engine.resolveFieldValue(kind, genderDeclineProfile, field), null);
+  }
+
+  // 3. Positive bilingual guards: standard Gender/Race/Veteran/Disability/Pronouns still classify
+  const bilingualDemographicFields = [
+    [{ tagName: 'select', label: 'Género' }, 'gender'],
+    [{ tagName: 'select', label: 'Identidad de género' }, 'gender'],
+    [{ tagName: 'select', label: 'Gender Identity', options: [{ value: 'w', text: 'Woman' }, { value: 'm', text: 'Man' }, { value: 'd', text: 'Decline to self-identify' }] }, 'gender'],
+    [{ tagName: 'select', label: 'Raza / Etnia' }, 'ethnicity'],
+    [{ tagName: 'select', label: 'Ethnic background' }, 'ethnicity'],
+    [{ tagName: 'select', label: 'Estado de veterano' }, 'veteranStatus'],
+    [{ tagName: 'select', label: 'Discapacidad' }, 'disabilityStatus'],
+    [{ tagName: 'select', label: 'Pronombres' }, 'pronouns']
+  ];
+  for (const [field, expected] of bilingualDemographicFields) {
+    assert.equal(engine.classifyFieldRaw(field), expected, `Expected ${expected} for ${field.label}`);
+  }
+
+  // 4. Explicit prefer_not_to_say applies ONLY to configured category and only where equivalent option exists
+  const genderOnlyDecline = normalizeProfile({
+    personal: { firstName: 'Alex', firstSurname: 'García', email: 'alex.garcia@example.com' },
+    screening: { gender: 'prefer_not_to_say' }
+  });
+
+  const declineOptionSets = [
+    { value: 'd', text: 'Decline to self-identify' },
+    { value: 'd', text: 'I prefer not to disclose' },
+    { value: 'd', text: 'I do not wish to answer' },
+    { value: 'd', text: "I don't wish to answer" },
+    { value: 'd', text: 'I do not want to answer' },
+    { value: 'd', text: 'Prefer not to say' },
+    { value: 'd', text: 'Prefiero no responder' },
+    { value: 'd', text: 'Prefiero no contestar' },
+    { value: 'd', text: 'No deseo responder' }
+  ];
+  for (const declineOpt of declineOptionSets) {
+    const opts = [{ value: 'm', text: 'Male' }, { value: 'f', text: 'Female' }, declineOpt];
+    const res = engine.resolveFieldValue('gender', genderOnlyDecline, { tagName: 'select', label: 'Gender', options: opts });
+    assert.equal(engine.pickOptionForResolved(opts, res).value, 'd', `Failed to pick equivalent decline option: ${declineOpt.text}`);
+  }
+
+  // Other unconfigured categories stay empty when only gender is prefer_not_to_say
+  assert.deepEqual(engine.resolveFieldValue('ethnicity', genderOnlyDecline, demographicFields[1].field).optionCandidates, []);
+  assert.deepEqual(engine.resolveFieldValue('veteranStatus', genderOnlyDecline, demographicFields[2].field).optionCandidates, []);
+  assert.deepEqual(engine.resolveFieldValue('disabilityStatus', genderOnlyDecline, demographicFields[3].field).optionCandidates, []);
+  assert.deepEqual(engine.resolveFieldValue('pronouns', genderOnlyDecline, demographicFields[4].field).optionCandidates, []);
+
+  // No equivalent option -> leaves untouched (must not pick "Non-binary", "Other", or "Not listed")
+  const genderNoDecline = [
+    { value: '', text: 'Select...' },
+    { value: 'm', text: 'Male' },
+    { value: 'f', text: 'Female' },
+    { value: 'nb', text: 'Non-binary' }
+  ];
+  assert.equal(
+    engine.pickOptionForResolved(genderNoDecline, engine.resolveFieldValue('gender', genderOnlyDecline, { tagName: 'select', label: 'Gender' })),
+    null
+  );
+
+  const pronounsDecline = normalizeProfile({ personal: { pronouns: 'prefer_not_to_say' } });
+  const pronounsNoDecline = [
+    { value: '', text: 'Select...' },
+    { value: 'he', text: 'He/Him' },
+    { value: 'she', text: 'She/Her' },
+    { value: 'nl', text: 'Not listed' }
+  ];
+  assert.equal(
+    engine.pickOptionForResolved(pronounsNoDecline, engine.resolveFieldValue('pronouns', pronounsDecline, { tagName: 'select', label: 'Pronouns' })),
+    null
+  );
+
+  // Explicit prefer_not_to_say works per-category for ethnicity, veteranStatus, disabilityStatus, pronouns
+  const allDecline = normalizeProfile({
+    personal: { pronouns: 'prefer_not_to_say' },
+    screening: {
+      gender: 'prefer_not_to_say',
+      ethnicity: 'prefer_not_to_say',
+      veteranStatus: 'prefer_not_to_say',
+      disabilityStatus: 'prefer_not_to_say'
+    }
+  });
+  for (const { kind, field } of demographicFields) {
+    const res = engine.resolveFieldValue(kind, allDecline, field);
+    const picked = engine.pickOptionForResolved(field.options, res);
+    assert.equal(picked && picked.value, 'd', `Expected decline option 'd' for explicit prefer_not_to_say on ${kind}`);
+  }
+});
+
+test('Country/condition-scoped work auth and sponsorship stay unanswered without residence/nationality inference (EN/ES)', () => {
+  const spainProfile = normalizeProfile({
+    personal: { firstName: 'Alex', firstSurname: 'García', email: 'alex.garcia@example.com' },
+    location: {
+      countryEn: 'Spain',
+      countryEs: 'España',
+      countryIso: 'ES',
+      nationalityEn: 'Spanish',
+      nationalityEs: 'Española'
+    },
+    screening: {
+      authorizedToWork: 'yes',
+      requireSponsorship: 'no'
+    }
+  });
+
+  // 1. Wave (Canada), Included Health (US), Wealthfront (H-1B), and named-country / condition-scoped questions (EN/ES)
+  const scopedQuestions = [
+    {
+      kind: 'authorizedToWork',
+      field: {
+        tagName: 'select',
+        label: 'Are you legally authorized to work in Canada without restrictions?',
+        options: [
+          { value: '', text: 'Select...' },
+          { value: 'yes', text: 'Yes (PR, open work permit, etc.)' },
+          { value: 'no', text: 'No' }
+        ]
+      }
+    },
+    {
+      kind: 'authorizedToWork',
+      field: {
+        tagName: 'input',
+        type: 'radio',
+        label: 'Are you legally authorized to work in the United States?',
+        options: [{ value: 'yes', text: 'Yes' }, { value: 'no', text: 'No' }]
+      }
+    },
+    {
+      kind: 'requireSponsorship',
+      field: {
+        tagName: 'input',
+        type: 'radio',
+        label: 'Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?',
+        options: [{ value: 'yes', text: 'Yes' }, { value: 'no', text: 'No' }]
+      }
+    },
+    {
+      kind: 'requireSponsorship',
+      field: {
+        tagName: 'select',
+        label: 'Will you require sponsorship for a U.S. visa or Green Card?',
+        options: [{ value: 'yes', text: 'Yes' }, { value: 'no', text: 'No' }]
+      }
+    },
+    {
+      kind: 'authorizedToWork',
+      field: {
+        tagName: 'select',
+        label: 'Are you legally authorized to work in Spain?',
+        options: [{ value: 'yes', text: 'Yes' }, { value: 'no', text: 'No' }]
+      }
+    },
+    {
+      kind: 'authorizedToWork',
+      field: {
+        tagName: 'select',
+        label: '¿Tienes permiso de trabajo en España o en la Unión Europea?',
+        options: [{ value: 'si', text: 'Sí' }, { value: 'no', text: 'No' }]
+      }
+    },
+    {
+      kind: 'requireSponsorship',
+      field: {
+        tagName: 'select',
+        label: '¿Necesitarás patrocinio de visado (por ejemplo, H-1B o Tarjeta Azul) para trabajar en EE. UU. o Canadá?',
+        options: [{ value: 'si', text: 'Sí' }, { value: 'no', text: 'No' }]
+      }
+    },
+    {
+      kind: 'authorizedToWork',
+      field: {
+        tagName: 'select',
+        label: 'Are you legally authorized to work?',
+        options: [
+          { value: '', text: 'Select...' },
+          { value: 'yes', text: 'Yes (Citizen, Permanent Resident, Open Work Permit)' },
+          { value: 'no', text: 'No' }
+        ]
+      }
+    }
+  ];
+
+  for (const { kind, field } of scopedQuestions) {
+    assert.equal(engine.classifyFieldRaw(field), kind);
+    const res = engine.resolveFieldValue(kind, spainProfile, field);
+    assert.equal(res.value, '', `Expected empty value for country/condition-scoped field: ${field.label}`);
+    assert.deepEqual(res.optionCandidates, [], `Expected empty candidates for: ${field.label}`);
+    assert.equal(engine.pickOptionForResolved(field.options, res), null);
+  }
+
+  // 2. Paired Included Health style form: Q1 specifies US, Q2 asks sponsorship without repeating US
+  const pairedFields = [
+    {
+      tagName: 'input',
+      type: 'radio',
+      label: 'Are you legally authorized to work in the United States?',
+      options: [{ value: 'yes', text: 'Yes' }, { value: 'no', text: 'No' }]
+    },
+    {
+      tagName: 'input',
+      type: 'radio',
+      label: 'Will you now or in the future require sponsorship for employment visa status?',
+      options: [{ value: 'yes', text: 'Yes' }, { value: 'no', text: 'No' }]
+    }
+  ];
+  const pairedKinds = engine.resolveFormClassifications(pairedFields, spainProfile);
+  assert.deepEqual(pairedKinds, ['authorizedToWork', 'requireSponsorship']);
+  const workAuthContext = engine.analyzeFormWorkAuthContext(pairedFields, pairedKinds);
+  assert.equal(workAuthContext.hasCountryScope, true);
+  for (let i = 0; i < pairedFields.length; i++) {
+    const res = engine.resolveFieldValue(pairedKinds[i], spainProfile, pairedFields[i], { workAuthContext });
+    assert.equal(res.value, '');
+    assert.deepEqual(res.optionCandidates, []);
+  }
+
+  // 3. Generic country-neutral questions (including lowercase "us" pronoun) still resolve normally
+  const genericQuestions = [
+    {
+      kind: 'authorizedToWork',
+      expected: 'yes',
+      field: { tagName: 'select', label: 'Are you legally authorized to work?', options: [{ value: 'yes', text: 'Yes' }, { value: 'no', text: 'No' }] }
+    },
+    {
+      kind: 'requireSponsorship',
+      expected: 'no',
+      field: { tagName: 'select', label: 'Will you require us to sponsor you for employment?', options: [{ value: 'yes', text: 'Yes' }, { value: 'no', text: 'No' }] }
+    },
+    {
+      kind: 'authorizedToWork',
+      expected: 'si',
+      field: { tagName: 'select', label: '¿Estás legalmente autorizado para trabajar?', options: [{ value: 'si', text: 'Sí' }, { value: 'no', text: 'No' }] }
+    },
+    {
+      kind: 'requireSponsorship',
+      expected: 'no',
+      field: { tagName: 'select', label: '¿Necesitarás patrocinio de visado por nuestra parte?', options: [{ value: 'si', text: 'Sí' }, { value: 'no', text: 'No' }] }
+    }
+  ];
+  const genericCtx = engine.analyzeFormWorkAuthContext(
+    genericQuestions.map((q) => q.field),
+    genericQuestions.map((q) => q.kind)
+  );
+  assert.equal(genericCtx.hasCountryScope, false);
+  for (const { kind, expected, field } of genericQuestions) {
+    assert.equal(engine.classifyFieldRaw(field), kind);
+    const res = engine.resolveFieldValue(kind, spainProfile, field, { workAuthContext: genericCtx });
+    assert.equal(engine.pickOptionForResolved(field.options, res).value, expected);
   }
 });

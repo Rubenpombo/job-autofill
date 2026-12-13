@@ -2385,6 +2385,10 @@
     assignRepeatableEntryIndices(descriptors, engine);
 
     const classifications = engine.resolveFormClassifications(descriptors.map((d) => d.meta), profile);
+    const workAuthContext = typeof engine.analyzeFormWorkAuthContext === 'function'
+      ? engine.analyzeFormWorkAuthContext(descriptors.map((d) => d.meta), classifications)
+      : null;
+    const resolveOpts = workAuthContext ? Object.assign({}, opts, { workAuthContext }) : opts;
     for (let i = 0; i < descriptors.length; i++) {
       if (classifications[i] === 'phone') {
         descriptors[i].meta.hasAdjacentCountryCode = hasRelatedPhoneCountryCode(i, descriptors, classifications);
@@ -2403,7 +2407,7 @@
       const item = descriptors[i];
       const fieldKind = classifications[i];
       const resolved = fieldKind
-        ? engine.resolveFieldValue(fieldKind, profile, item.meta, opts)
+        ? engine.resolveFieldValue(fieldKind, profile, item.meta, resolveOpts)
         : null;
 
       if (item.kindType === 'radioGroup') {
@@ -2412,7 +2416,7 @@
           skipped++;
           continue;
         }
-        if (resolved && (resolved.optionCandidates || resolved.fallbackOptionCandidates || resolved.value)) {
+        if (resolved && (resolved.value || resolved.optionGroups || (resolved.optionCandidates && resolved.optionCandidates.length) || (resolved.fallbackOptionCandidates && resolved.fallbackOptionCandidates.length))) {
           const radioOpts = item.radios.map((r) => ({
             el: r,
             value: r.value,
@@ -2445,7 +2449,7 @@
           skipped++;
           continue;
         }
-        if (resolved && (resolved.optionGroups || resolved.optionCandidates || resolved.fallbackOptionCandidates || resolved.value)) {
+        if (resolved && (resolved.value || resolved.optionGroups || (resolved.optionCandidates && resolved.optionCandidates.length) || (resolved.fallbackOptionCandidates && resolved.fallbackOptionCandidates.length))) {
           const boxOpts = item.checkboxes.map((c) => ({
             el: c,
             value: c.value,
@@ -2501,7 +2505,7 @@
           skipped++;
           continue;
         }
-        if (resolved && (resolved.optionGroups || resolved.optionCandidates || resolved.fallbackOptionCandidates || resolved.value)) {
+        if (resolved && (resolved.value || resolved.optionGroups || (resolved.optionCandidates && resolved.optionCandidates.length) || (resolved.fallbackOptionCandidates && resolved.fallbackOptionCandidates.length))) {
           const choiceOpts = item.optionEls.map((o) => ({
             el: o,
             value: getOptionValueForElement(o),
@@ -2632,7 +2636,7 @@
       let effectiveResolved = resolved;
       if (fieldKind === 'phone') {
         item.meta.hasAdjacentCountryCode = hasRelatedPhoneCountryCode(i, descriptors, classifications);
-        effectiveResolved = engine.resolveFieldValue(fieldKind, profile, item.meta, opts);
+        effectiveResolved = engine.resolveFieldValue(fieldKind, profile, item.meta, resolveOpts);
       }
 
       const provenance = getFieldProvenance(el, currentVal);

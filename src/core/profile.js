@@ -25,7 +25,7 @@
       linkedin: '',
       github: '',
       portfolio: '',
-      pronouns: 'prefer_not_to_say' // he_him | she_her | they_them | prefer_not_to_say
+      pronouns: '' // '' | he_him | she_her | they_them | prefer_not_to_say
     },
     location: {
       countryEn: '',
@@ -58,7 +58,7 @@
       spanishLevel: ''
     },
     screening: {
-      gender: 'prefer_not_to_say', // male | female | non_binary | prefer_not_to_say
+      gender: '', // '' | male | female | non_binary | prefer_not_to_say
       authorizedToWork: '', // '' | yes | no
       requireSponsorship: '', // '' | yes | no
       willingToRelocate: '', // '' | yes | no
@@ -68,9 +68,9 @@
       referralSource: '',
       workedBefore: '', // '' | yes | no
       over18: '', // '' | yes | no
-      veteranStatus: 'prefer_not_to_say', // '' | yes | no | prefer_not_to_say
-      disabilityStatus: 'prefer_not_to_say', // '' | yes | no | prefer_not_to_say
-      ethnicity: 'prefer_not_to_say', // '' | hispanic_latino | white | prefer_not_to_say
+      veteranStatus: '', // '' | yes | no | prefer_not_to_say
+      disabilityStatus: '', // '' | yes | no | prefer_not_to_say
+      ethnicity: '', // '' | hispanic_latino | white | prefer_not_to_say
       drivingLicense: '', // '' | yes | no
       nonCompeteAgreement: '', // '' | yes | no
       autoCheckPrivacyConsent: false

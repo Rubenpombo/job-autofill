@@ -353,6 +353,97 @@
     return false;
   }
 
+  const WORK_AUTH_COUNTRY_RAW_RX = /\b(?:U\.?S\.?A?\.?|USA|US|U\.?K\.?|UK|EU|EEA|UAE|EE\.?\s*UU\.?|EEUU|UE|EEE)\b/;
+  const WORK_AUTH_COUNTRY_SEM_RX = new RegExp(
+    '\\b(?:' +
+      'united\\s+states|estados\\s+unidos|ee\\s+uu|eeuu|american|estadounidense|' +
+      '(?:in|within|for|to)\\s+the\\s+us|work(?:ing)?\\s+in\\s+us|' +
+      'us\\s+(?:work\\s+authori[sz]ation|visa|citizen\\w*|resident\\w*|residency|sponsorship|employment|soil|territory)|' +
+      'canad(?:a|ian|iense)|' +
+      'united\\s+kingdom|great\\s+britain|britain|british|england|scotland|wales|northern\\s+ireland|reino\\s+unido|gran\\s+bretana|britanic[oa]s?|inglaterra|escocia|gales|in\\s+the\\s+uk|' +
+      'ireland|irish|irlanda|irlandes(?:a|es)?|' +
+      'spain|spanish|espana|espanol(?:a|es)?|' +
+      'european\\s+union|european\\s+economic\\s+area|schengen|union\\s+europea|espacio\\s+economico\\s+europeo|eu\\s+eea|ue\\s+eee|eea|eee|' +
+      '(?:in|within|across|en|dentro\\s+de)\\s+(?:the\\s+|la\\s+)?(?:eu|ue|europe|europa)|' +
+      'germany|alemania|german|aleman\\w*|france|francia|french|frances\\w*|italy|italia|italian\\w*|portugal|portuguese|portugues\\w*|' +
+      'netherlands|holland|paises\\s+bajos|holanda|dutch|belgium|belgica|belgian|switzerland|suiza|swiss|suiz[oa]|austria|austrian|' +
+      'sweden|suecia|swedish|norway|noruega|norwegian|denmark|dinamarca|danish|finland|finlandia|finnish|' +
+      'poland|polonia|polish|czech\\s+republic|czechia|chequia|luxembourg|luxemburgo|estonia|latvia|letonia|lithuania|lituania|' +
+      'romania|rumania|bulgaria|greece|grecia|hungary|hungria|croatia|croacia|slovakia|eslovaquia|slovenia|eslovenia|iceland|islandia|malta|cyprus|chipre|turkey|turquia|' +
+      'australia|australian\\w*|new\\s+zealand|nueva\\s+zelanda|singapore|singapur|japan|japon|japanese|india|indian|china|chinese|' +
+      'brazil|brasil|mexico|mexican\\w*|colombia|argentina|chile|peru|israel|korea|corea|taiwan|hong\\s+kong|' +
+      'dubai|united\\s+arab\\s+emirates|emiratos\\s+arabes|saudi\\s+arabia|arabia\\s+saudita|south\\s+africa|sudafrica' +
+    ')\\b'
+  );
+  const WORK_AUTH_CONDITION_RAW_RX = /\b(?:H-?1B1?|L-?1[AB]?|O-?1[AB]?|E-?[123]|F-?1|J-?1|B-?[12]|K-?1|TN-?[12]?|OPT|CPT|STEM[\s-]?OPT|EAD|DACA|TPS|PR|ILR|BRP|LMIA|PGWP|IEC|IMP|TFWP|NIE|TIE|ITAR)\b/;
+  const WORK_AUTH_CONDITION_SEM_RX = new RegExp(
+    '\\b(?:' +
+      'h\\s*1\\s*b(?:\\s*1)?|green\\s+card|tarjeta\\s+verde|blue\\s+card|tarjeta\\s+azul|eu\\s+blue\\s+card|' +
+      'open\\s+work\\s+permit|permiso\\s+de\\s+trabajo\\s+abierto|permiso\\s+abierto|' +
+      'permanent\\s+residen\\w*|residen(?:te|cia)\\s+permanente|' +
+      'citizen(?:ship)?|ciudadan(?:o|a|ia)|nacionalidad|foreign\\s+national|(?:us|u\\s+s|eu|eea|uk|canadian)\\s+national|' +
+      'settled\\s+status|pre\\s+settled\\s+status|indefinite\\s+leave(?:\\s+to\\s+remain)?|working\\s+holiday|' +
+      'without\\s+restrictions?|unrestricted|sin\\s+restricciones|sin\\s+limitaciones|any\\s+employer|cualquier\\s+empleador|' +
+      'export\\s+control\\w*|export\\s+administration|security\\s+clearance|habilitacion\\s+de\\s+seguridad|u\\s*s\\s*person|us\\s+person|' +
+      'asylee|refugee|refugiad[oa]|asilad[oa]|tn\\s+visa|opt\\s+ead|stem\\s+opt' +
+    ')\\b'
+  );
+
+  function analyzeWorkAuthSpecificity(field) {
+    const f = field || {};
+    const rawHumanText = [
+      f.label, f.ariaLabel, f.placeholder, f.title, f.groupLabel, f.sectionHeader
+    ].filter(Boolean).join(' ');
+    const semHumanText = toSemanticText(rawHumanText);
+
+    const rawOptionsText = (Array.isArray(f.options) ? f.options : [])
+      .map((opt) => (opt && typeof opt === 'object' ? [opt.text, opt.value].filter(Boolean).join(' ') : String(opt || '')))
+      .filter(Boolean)
+      .join(' ');
+    const semOptionsText = toSemanticText(rawOptionsText);
+
+    const hasSpecificCountry =
+      WORK_AUTH_COUNTRY_RAW_RX.test(rawHumanText) ||
+      WORK_AUTH_COUNTRY_SEM_RX.test(semHumanText) ||
+      WORK_AUTH_COUNTRY_RAW_RX.test(rawOptionsText) ||
+      WORK_AUTH_COUNTRY_SEM_RX.test(semOptionsText);
+
+    const hasSpecificCondition =
+      WORK_AUTH_CONDITION_RAW_RX.test(rawHumanText) ||
+      WORK_AUTH_CONDITION_SEM_RX.test(semHumanText) ||
+      WORK_AUTH_CONDITION_RAW_RX.test(rawOptionsText) ||
+      WORK_AUTH_CONDITION_SEM_RX.test(semOptionsText);
+
+    return {
+      hasSpecificCountry,
+      hasSpecificCondition,
+      isSpecific: hasSpecificCountry || hasSpecificCondition
+    };
+  }
+
+  function analyzeFormWorkAuthContext(fields, classifications) {
+    const list = Array.isArray(fields) ? fields : [];
+    const kinds = Array.isArray(classifications) ? classifications : [];
+    let hasCountryScope = false;
+
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      if (!f) continue;
+      const k = kinds[i];
+      const isWorkAuthLike =
+        k === 'authorizedToWork' ||
+        k === 'requireSponsorship' ||
+        (k === 'customCheck' && isNonBooleanWorkAuthPrompt(toSemanticText(buildSearchBlob(f)), f));
+      if (!isWorkAuthLike) continue;
+      if (analyzeWorkAuthSpecificity(f).hasSpecificCountry) {
+        hasCountryScope = true;
+        break;
+      }
+    }
+
+    return { hasCountryScope };
+  }
+
   function analyzeDeclarationContext(field, precomputedBlob, precomputedSem) {
     const blob = precomputedBlob !== undefined ? precomputedBlob : buildSearchBlob(field);
     const sem = precomputedSem !== undefined ? precomputedSem : toSemanticText(blob);
@@ -804,6 +895,7 @@
       return 'nonCompeteAgreement';
     }
     if (
+      tag !== 'textarea' &&
       !nameCtx.isPronunciationPrompt &&
       (
         hasAny(blob, [
@@ -815,16 +907,36 @@
     ) {
       return 'pronouns';
     }
-    if (hasAny(blob, ['gender', 'genero', /\bsex\b/, /\bsexo\b/, 'gender identity', 'identidad de genero'])) {
+    const isLgbtqOrSexualOrientation =
+      /\b(?:lgbtq?\w*|lgtbi?\w*|queer|bisexual|lesbian|gay|asexual|pansexual|sexual\s+orientation|orientacion\s+sexual|sexuality|sexualidad|same[\s-]sex)\b/.test(sem);
+    const hasTransgenderCue = /\b(?:transgender|transgenero|cisgender|cisgenero)\b/.test(sem);
+    const hasStandardGenderChoiceOptions = getNormalizedOptions(field).some((o) =>
+      /\b(?:male|female|man|woman|men|women|hombre|mujer|masculino|femenino|non[\s-]?binary|no\s+binario)\b/.test(o.text || o.value)
+    );
+    if (
+      tag !== 'textarea' &&
+      !isLgbtqOrSexualOrientation &&
+      (!hasTransgenderCue || hasStandardGenderChoiceOptions) &&
+      hasAny(blob, [/\bgender\b/, /\bgenero\b/, /\bsex\b/, /\bsexo\b/, 'gender identity', 'identidad de genero'])
+    ) {
       return 'gender';
     }
-    if (hasAny(blob, ['veteran', 'military service', 'protected veteran'])) {
+    if (
+      tag !== 'textarea' &&
+      hasAny(blob, [/\bveterans?\b/, /\bveteran[oa]s?\b/, 'military service', 'servicio militar', 'protected veteran'])
+    ) {
       return 'veteranStatus';
     }
-    if (hasAny(blob, ['disability', 'disabled', 'discapacidad', 'minusvalia'])) {
+    if (
+      tag !== 'textarea' &&
+      hasAny(blob, ['disability', 'disabled', 'discapacidad', 'minusvalia', 'diversidad funcional'])
+    ) {
       return 'disabilityStatus';
     }
-    if (hasAny(blob, [/\brace\b/, 'ethnicity', 'hispanic', 'latino', 'etnia', 'origen etnico'])) {
+    if (
+      tag !== 'textarea' &&
+      hasAny(blob, [/\brace\b/, /\braza\b/, /\bethnic(?:ity)?\b/, 'hispanic', 'latino', 'etnia', 'origen etnico', 'grupo etnico'])
+    ) {
       return 'ethnicity';
     }
     if (hasAny(blob, ['driving license', 'driver license', 'drivers license', 'carnet de conducir', 'permiso de conducir'])) {
@@ -1916,22 +2028,90 @@
     return getEnglishLevelCandidateTiers(value);
   }
 
+  const PREFER_NOT_TO_SAY_SYNONYMS = [
+    'prefer not to say',
+    'i prefer not to say',
+    'prefer not to disclose',
+    'i prefer not to disclose',
+    'prefer not to answer',
+    'i prefer not to answer',
+    'prefer not to state',
+    'i prefer not to state',
+    'prefer not to provide',
+    'prefer not to self-identify',
+    'prefer not to self identify',
+    'i prefer not to self-identify',
+    'i prefer not to self identify',
+    'decline to self-identify',
+    'decline to self identify',
+    'i decline to self-identify',
+    'i decline to self identify',
+    'decline to answer',
+    'i decline to answer',
+    'decline to state',
+    'i decline to state',
+    'decline to disclose',
+    'i decline to disclose',
+    'choose not to self-identify',
+    'choose not to self identify',
+    'i do not wish to answer',
+    'do not wish to answer',
+    'i don t wish to answer',
+    'i dont wish to answer',
+    'i do not wish to say',
+    'i don t wish to say',
+    'i dont wish to say',
+    'i do not wish to disclose',
+    'do not wish to disclose',
+    'i do not wish to self-identify',
+    'i do not wish to self identify',
+    'i do not wish to provide this information',
+    'i do not want to answer',
+    'do not want to answer',
+    'i don t want to answer',
+    'i dont want to answer',
+    'i choose not to disclose',
+    'choose not to disclose',
+    'i choose not to answer',
+    'choose not to answer',
+    'i would rather not say',
+    'i d rather not say',
+    'rather not say',
+    'prefiero no responder',
+    'prefiero no contestar',
+    'prefiero no decirlo',
+    'prefiero no decir',
+    'prefiero no especificar',
+    'prefiero no indicarlo',
+    'prefiero no divulgarlo',
+    'prefiero no revelarlo',
+    'no deseo responder',
+    'no deseo contestar',
+    'no quiero responder',
+    'no quiero contestar',
+    'declino responder',
+    'declino contestar',
+    'declino autoidentificarme',
+    'rechazo autoidentificarme',
+    'no contesta',
+    'no responde',
+    'decline'
+  ];
+
   function getOptionSynonyms(kind, value, lang) {
     if (kind === 'gender') {
+      if (!value) return [];
       const map = {
         male: ['male', 'man', 'hombre', 'masculino', 'varon', 'm'],
         female: ['female', 'woman', 'mujer', 'femenino', 'f'],
         non_binary: ['non-binary', 'non binary', 'no binario', 'other', 'otro'],
-        prefer_not_to_say: [
-          'prefer not to say', 'decline to self identify', 'decline to answer',
-          'i do not wish to answer', 'prefer not to disclose', 'not specified',
-          'prefiero no responder', 'prefiero no decirlo', 'no especificar', 'no contesta'
-        ]
+        prefer_not_to_say: PREFER_NOT_TO_SAY_SYNONYMS
       };
       return map[value] || [value];
     }
 
     if (kind === 'pronouns') {
+      if (!value) return [];
       const map = {
         he_him: [
           'he/him', 'he him', 'he/him/his', 'he him his',
@@ -1951,12 +2131,7 @@
           'they, them', 'they, them, theirs', 'elle/them', 'elle', 'neutro',
           'them', 'they', 'theirs'
         ],
-        prefer_not_to_say: [
-          'prefer not to say', 'prefer not to disclose', 'prefer not to answer',
-          'decline to state', 'decline to answer', 'decline to self-identify',
-          'decline', 'do not wish to answer', 'i do not wish to answer',
-          'not listed', 'prefiero no responder', 'prefiero no decirlo', 'no especificar'
-        ]
+        prefer_not_to_say: PREFER_NOT_TO_SAY_SYNONYMS
       };
       return map[value] || [value];
     }
@@ -2107,35 +2282,45 @@
     }
 
     if (kind === 'veteranStatus') {
+      if (!value) return [];
       if (value === 'no') {
         return ['i am not a protected veteran', 'not a veteran', 'no', 'not a protected veteran'];
       }
       if (value === 'yes') {
         return ['i identify as one or more', 'protected veteran', 'yes', 'si'];
       }
-      return ['decline', 'prefer not to say', 'i do not wish to answer'];
+      if (value === 'prefer_not_to_say') {
+        return PREFER_NOT_TO_SAY_SYNONYMS;
+      }
+      return [value];
     }
 
     if (kind === 'disabilityStatus') {
+      if (!value) return [];
       if (value === 'no') {
         return ['no, i do not have a disability', 'no, i don t have a disability', 'i do not have a disability', 'no'];
       }
       if (value === 'yes') {
         return ['yes, i have a disability', 'yes', 'si'];
       }
-      return ['i do not want to answer', 'decline', 'prefer not to say'];
+      if (value === 'prefer_not_to_say') {
+        return PREFER_NOT_TO_SAY_SYNONYMS;
+      }
+      return [value];
     }
 
     if (kind === 'ethnicity') {
+      if (!value) return [];
       const map = {
         hispanic_latino: ['hispanic or latino', 'hispanic', 'latino', 'hispano'],
         white: ['white', 'caucasian', 'blanco'],
-        prefer_not_to_say: ['decline to self identify', 'decline to answer', 'prefer not to say', 'i do not wish to answer', 'prefiero no responder']
+        prefer_not_to_say: PREFER_NOT_TO_SAY_SYNONYMS
       };
       return map[value] || [value];
     }
 
     if (kind === 'workMode') {
+      if (!value) return [];
       const map = {
         remote: ['remote', 'remoto', 'teletrabajo', '100% remote', 'full remote'],
         hybrid: ['hybrid', 'hibrido', 'semi-presencial', 'semipresencial'],
@@ -2622,6 +2807,21 @@
     }
   }
 
+  function resolveDemographicChoice(kind, rawValue, lang) {
+    const val = String(rawValue || '').trim();
+    if (!val) {
+      return { kind, value: '', optionCandidates: [] };
+    }
+    const displayValue = val === 'prefer_not_to_say'
+      ? (lang === 'es' ? 'Prefiero no responder' : 'Prefer not to say')
+      : val;
+    return {
+      kind,
+      value: displayValue,
+      optionCandidates: getOptionSynonyms(kind, val, lang)
+    };
+  }
+
   function formatYesNoValue(value, lang) {
     if (value === 'yes') return lang === 'es' ? 'Sí' : 'Yes';
     if (value === 'no') return 'No';
@@ -2711,6 +2911,9 @@
       case 'portfolioOrGithub':
         return { kind, value: p.portfolio || p.github || '' };
       case 'pronouns':
+        if (!p.pronouns) {
+          return { kind, value: '', optionCandidates: [] };
+        }
         return {
           kind,
           value: formatPronounsValue(p.pronouns, lang, blob),
@@ -3020,23 +3223,21 @@
 
       // Screening, Legal & EEO
       case 'gender':
-        return {
-          kind,
-          value: s.gender || '',
-          optionCandidates: getOptionSynonyms('gender', s.gender, lang)
-        };
+        return resolveDemographicChoice(kind, s.gender, lang);
       case 'authorizedToWork':
+      case 'requireSponsorship': {
+        const specificity = analyzeWorkAuthSpecificity(field);
+        const formCountryScoped = Boolean(options && options.workAuthContext && options.workAuthContext.hasCountryScope);
+        if (specificity.isSpecific || formCountryScoped) {
+          return { kind, value: '', optionCandidates: [] };
+        }
+        const rawAnswer = kind === 'authorizedToWork' ? s.authorizedToWork : s.requireSponsorship;
         return {
           kind,
-          value: formatYesNoValue(s.authorizedToWork, lang),
-          optionCandidates: getOptionSynonyms('authorizedToWork', s.authorizedToWork, lang)
+          value: formatYesNoValue(rawAnswer, lang),
+          optionCandidates: getOptionSynonyms(kind, rawAnswer, lang)
         };
-      case 'requireSponsorship':
-        return {
-          kind,
-          value: formatYesNoValue(s.requireSponsorship, lang),
-          optionCandidates: getOptionSynonyms('requireSponsorship', s.requireSponsorship, lang)
-        };
+      }
       case 'nonCompeteAgreement':
         return {
           kind,
@@ -3089,23 +3290,11 @@
           optionCandidates: getOptionSynonyms('over18', s.over18, lang)
         };
       case 'veteranStatus':
-        return {
-          kind,
-          value: s.veteranStatus || '',
-          optionCandidates: getOptionSynonyms('veteranStatus', s.veteranStatus, lang)
-        };
+        return resolveDemographicChoice(kind, s.veteranStatus, lang);
       case 'disabilityStatus':
-        return {
-          kind,
-          value: s.disabilityStatus || '',
-          optionCandidates: getOptionSynonyms('disabilityStatus', s.disabilityStatus, lang)
-        };
+        return resolveDemographicChoice(kind, s.disabilityStatus, lang);
       case 'ethnicity':
-        return {
-          kind,
-          value: s.ethnicity || '',
-          optionCandidates: getOptionSynonyms('ethnicity', s.ethnicity, lang)
-        };
+        return resolveDemographicChoice(kind, s.ethnicity, lang);
       case 'drivingLicense':
         return {
           kind,
@@ -3511,6 +3700,8 @@
     shouldCorrectParsedValue,
     CORE_CORRECTION_KINDS,
     isLanguageSubfieldCandidate,
+    analyzeWorkAuthSpecificity,
+    analyzeFormWorkAuthContext,
     resolveFormClassifications,
     resolveFieldValue,
     pickBestOption,

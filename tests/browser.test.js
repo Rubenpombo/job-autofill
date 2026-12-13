@@ -1744,3 +1744,506 @@ test('Browser regression: non-candidate name fields stay blank and referralSourc
     await server.close();
   }
 });
+
+const LEVER_DEMOGRAPHIC_EN_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Lever Demographic Regression (EN)</title></head>
+<body>
+  <form id="application-form">
+    <ul>
+      <li class="application-question"><label><div class="application-label">Full name *</div><input id="demo-name" type="text" name="name" required></label></li>
+      <li class="application-question"><label><div class="application-label">Email *</div><input id="demo-email" type="email" name="email" required></label></li>
+      <li class="application-question"><label><div class="application-label">Gender</div>
+        <select id="demo-gender" name="eeo[gender]">
+          <option value="">Select ...</option>
+          <option value="male">Male</option>
+          <option value="female">Female</option>
+          <option value="decline">Decline to self-identify</option>
+        </select>
+      </label></li>
+      <li class="application-question"><label><div class="application-label">Race</div>
+        <select id="demo-race" name="eeo[race]">
+          <option value="">Select ...</option>
+          <option value="white">White (Not Hispanic or Latino)</option>
+          <option value="decline">Decline to self-identify</option>
+        </select>
+      </label></li>
+      <li class="application-question"><label><div class="application-label">Veteran status</div>
+        <select id="demo-veteran" name="eeo[veteran]">
+          <option value="">Select ...</option>
+          <option value="not_veteran">I am not a veteran</option>
+          <option value="decline">Decline to self-identify</option>
+        </select>
+      </label></li>
+      <li class="application-question"><label><div class="application-label">Disability Status</div>
+        <select id="demo-disability" name="eeo[disability]">
+          <option value="">Select ...</option>
+          <option value="no">No, I do not have a disability</option>
+          <option value="decline">I do not want to answer</option>
+        </select>
+      </label></li>
+      <li class="application-question"><label><div class="application-label">Pronouns</div>
+        <select id="demo-pronouns" name="cards[0][field0]">
+          <option value="">Select ...</option>
+          <option value="he">He/Him</option>
+          <option value="decline">I prefer not to disclose</option>
+        </select>
+      </label></li>
+      <li class="application-question"><label><div class="application-label">Do you identify as a member of the LGBTQ+ community? (Lesbian, Gay, Bisexual, Transgender, Queer)</div>
+        <select id="demo-lgbtq" name="cards[1][field0]">
+          <option value="">Select ...</option>
+          <option value="yes">Yes</option>
+          <option value="no">No</option>
+          <option value="decline">I do not wish to answer</option>
+        </select>
+      </label></li>
+      <li class="application-question"><label><div class="application-label">Gender (No Decline Option)</div>
+        <select id="demo-gender-strict" name="cards[2][field0]">
+          <option value="">Select ...</option>
+          <option value="male">Male</option>
+          <option value="female">Female</option>
+          <option value="nb">Non-binary</option>
+        </select>
+      </label></li>
+    </ul>
+  </form>
+</body>
+</html>`;
+
+const LEVER_DEMOGRAPHIC_ES_HTML = `<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Solicitud - Regresion Demografica (ES)</title></head>
+<body>
+  <form id="application-form">
+    <ul>
+      <li class="application-question"><label><div class="application-label">Nombre completo *</div><input id="es-name" type="text" name="name" required></label></li>
+      <li class="application-question"><label><div class="application-label">Correo electronico *</div><input id="es-email" type="email" name="email" required></label></li>
+      <li class="application-question"><label><div class="application-label">Genero</div>
+        <select id="es-gender" name="gender">
+          <option value="">Selecciona...</option>
+          <option value="m">Hombre</option>
+          <option value="f">Mujer</option>
+          <option value="d">Prefiero no responder</option>
+        </select>
+      </label></li>
+      <li class="application-question"><label><div class="application-label">Raza / Etnia</div>
+        <select id="es-race" name="ethnicity">
+          <option value="">Selecciona...</option>
+          <option value="w">Blanco</option>
+          <option value="d">Prefiero no contestar</option>
+        </select>
+      </label></li>
+      <li class="application-question"><label><div class="application-label">Perteneces a la comunidad LGBTQ+?</div>
+        <select id="es-lgbtq" name="lgbtq">
+          <option value="">Selecciona...</option>
+          <option value="si">Si</option>
+          <option value="no">No</option>
+          <option value="d">Prefiero no responder</option>
+        </select>
+      </label></li>
+    </ul>
+  </form>
+</body>
+</html>`;
+
+test('Browser regression: minimal new profile leaves demographic/LGBTQ questions untouched and explicit prefer_not_to_say applies per category', async (t) => {
+  const server = await createFixtureServer({
+    '/demo-en': LEVER_DEMOGRAPHIC_EN_HTML,
+    '/demo-es': LEVER_DEMOGRAPHIC_ES_HTML
+  });
+  const browser = await launchExtensionBrowser();
+
+  t.after(async () => {
+    await browser.close().catch(() => {});
+    await server.close().catch(() => {});
+  });
+
+  // 1. Create a brand-new minimal profile through Options UI with ONLY name, surname, and email
+  await setTestProfileStorage(browser, null);
+  const optTab = await openFormTab(browser, `chrome-extension://${browser.extId}/src/options/options.html`);
+  try {
+    await waitUntil(async () => {
+      return await browser.cdp.evaluate(
+        optTab.formSession,
+        `Boolean(document.getElementById('firstName') && document.getElementById('useBothSurnamesInSingleField')?.checked)`
+      );
+    });
+    const savedValues = await browser.cdp.evaluate(
+      optTab.formSession,
+      `(() => {
+        document.getElementById('firstName').value = 'Alex';
+        document.getElementById('firstSurname').value = 'Garcia';
+        document.getElementById('email').value = 'alex.garcia@example.com';
+        document.querySelector('#profileForm button[type="submit"]').click();
+        return {
+          pronouns: document.getElementById('pronouns').value,
+          gender: document.getElementById('gender').value,
+          veteranStatus: document.getElementById('veteranStatus').value,
+          disabilityStatus: document.getElementById('disabilityStatus').value,
+          ethnicity: document.getElementById('ethnicity').value
+        };
+      })()`
+    );
+    assert.deepEqual(savedValues, {
+      pronouns: '',
+      gender: '',
+      veteranStatus: '',
+      disabilityStatus: '',
+      ethnicity: ''
+    });
+    await waitUntil(async () => {
+      return await browser.cdp.evaluate(
+        optTab.formSession,
+        `/Perfil guardado/i.test(document.getElementById('saveStatus')?.textContent || '')`
+      );
+    });
+  } finally {
+    await optTab.close();
+  }
+
+  // 2. With minimal profile, none of the demographic or LGBTQ answers change on EN or ES forms
+  const enMinimal = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/demo-en`, { waitForStoredCv: false });
+  try {
+    const s = await browser.cdp.evaluate(
+      enMinimal.formSession,
+      `({
+        name: document.getElementById('demo-name').value,
+        email: document.getElementById('demo-email').value,
+        gender: document.getElementById('demo-gender').value,
+        race: document.getElementById('demo-race').value,
+        veteran: document.getElementById('demo-veteran').value,
+        disability: document.getElementById('demo-disability').value,
+        pronouns: document.getElementById('demo-pronouns').value,
+        lgbtq: document.getElementById('demo-lgbtq').value,
+        genderStrict: document.getElementById('demo-gender-strict').value
+      })`
+    );
+    assert.equal(s.name, 'Alex Garcia');
+    assert.equal(s.email, 'alex.garcia@example.com');
+    assert.equal(s.gender, '');
+    assert.equal(s.race, '');
+    assert.equal(s.veteran, '');
+    assert.equal(s.disability, '');
+    assert.equal(s.pronouns, '');
+    assert.equal(s.lgbtq, '');
+    assert.equal(s.genderStrict, '');
+  } finally {
+    await enMinimal.cleanup();
+  }
+
+  const esMinimal = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/demo-es`, { waitForStoredCv: false });
+  try {
+    const s = await browser.cdp.evaluate(
+      esMinimal.formSession,
+      `({
+        name: document.getElementById('es-name').value,
+        email: document.getElementById('es-email').value,
+        gender: document.getElementById('es-gender').value,
+        race: document.getElementById('es-race').value,
+        lgbtq: document.getElementById('es-lgbtq').value
+      })`
+    );
+    assert.equal(s.name, 'Alex Garcia');
+    assert.equal(s.email, 'alex.garcia@example.com');
+    assert.equal(s.gender, '');
+    assert.equal(s.race, '');
+    assert.equal(s.lgbtq, '');
+  } finally {
+    await esMinimal.cleanup();
+  }
+
+  // 3. Explicit prefer_not_to_say saved ONLY for gender and ethnicity applies ONLY to those categories where equivalent option exists
+  await setTestProfileStorage(browser, {
+    personal: {
+      firstName: 'Alex',
+      firstSurname: 'Garcia',
+      email: 'alex.garcia@example.com'
+    },
+    screening: {
+      gender: 'prefer_not_to_say',
+      ethnicity: 'prefer_not_to_say'
+    }
+  });
+
+  const enDecline = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/demo-en`, { waitForStoredCv: false });
+  try {
+    const s = await browser.cdp.evaluate(
+      enDecline.formSession,
+      `({
+        gender: document.getElementById('demo-gender').value,
+        race: document.getElementById('demo-race').value,
+        veteran: document.getElementById('demo-veteran').value,
+        disability: document.getElementById('demo-disability').value,
+        pronouns: document.getElementById('demo-pronouns').value,
+        lgbtq: document.getElementById('demo-lgbtq').value,
+        genderStrict: document.getElementById('demo-gender-strict').value
+      })`
+    );
+    assert.equal(s.gender, 'decline');
+    assert.equal(s.race, 'decline');
+    assert.equal(s.veteran, '');
+    assert.equal(s.disability, '');
+    assert.equal(s.pronouns, '');
+    assert.equal(s.lgbtq, '');
+    assert.equal(s.genderStrict, '');
+  } finally {
+    await enDecline.cleanup();
+  }
+
+  const esDecline = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/demo-es`, { waitForStoredCv: false });
+  try {
+    const s = await browser.cdp.evaluate(
+      esDecline.formSession,
+      `({
+        gender: document.getElementById('es-gender').value,
+        race: document.getElementById('es-race').value,
+        lgbtq: document.getElementById('es-lgbtq').value
+      })`
+    );
+    assert.equal(s.gender, 'd');
+    assert.equal(s.race, 'd');
+    assert.equal(s.lgbtq, '');
+  } finally {
+    await esDecline.cleanup();
+  }
+});
+
+const WAVE_CANADA_WORK_AUTH_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Wave Canada (Local Copy)</title></head>
+<body>
+  <form id="application-form">
+    <ul>
+      <li class="application-question"><label><div class="application-label">Full name *</div><input id="wave-ca-name" type="text" name="name" required></label></li>
+      <li class="application-question custom-question">
+        <div class="application-label">Are you legally authorized to work in Canada without restrictions? <span class="required">*</span></div>
+        <div class="application-field">
+          <select id="wave-ca-auth" name="cards[wave][field0]" required>
+            <option value="">Select ...</option>
+            <option value="yes_pr">Yes (PR, open work permit, etc.)</option>
+            <option value="no">No</option>
+          </select>
+        </div>
+      </li>
+    </ul>
+  </form>
+</body>
+</html>`;
+
+const INCLUDED_HEALTH_US_WORK_AUTH_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Included Health US (Local Copy)</title></head>
+<body>
+  <form id="application-form">
+    <ul>
+      <li class="application-question"><label><div class="application-label">Full name *</div><input id="ih-name" type="text" name="name" required></label></li>
+      <li class="application-question custom-question">
+        <div class="application-label">Are you legally authorized to work in the United States? <span class="required">*</span></div>
+        <div class="application-field">
+          <label><input id="ih-auth-yes" type="radio" name="cards[ih][field0]" value="Yes" required> Yes</label>
+          <label><input id="ih-auth-no" type="radio" name="cards[ih][field0]" value="No" required> No</label>
+        </div>
+      </li>
+      <li class="application-question custom-question">
+        <div class="application-label">Will you now or in the future require sponsorship for employment visa status? <span class="required">*</span></div>
+        <div class="application-field">
+          <label><input id="ih-spon-yes" type="radio" name="cards[ih][field1]" value="Yes" required> Yes</label>
+          <label><input id="ih-spon-no" type="radio" name="cards[ih][field1]" value="No" required> No</label>
+        </div>
+      </li>
+    </ul>
+  </form>
+</body>
+</html>`;
+
+const WEALTHFRONT_H1B_SPONSORSHIP_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Wealthfront US (Local Copy)</title></head>
+<body>
+  <form id="application-form">
+    <ul>
+      <li class="application-question"><label><div class="application-label">Full name *</div><input id="wf-us-name" type="text" name="name" required></label></li>
+      <li class="application-question custom-question">
+        <div class="application-label">Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)? <span class="required">*</span></div>
+        <div class="application-field">
+          <label><input id="wf-spon-yes" type="radio" name="cards[wf][field0]" value="Yes" required> Yes</label>
+          <label><input id="wf-spon-no" type="radio" name="cards[wf][field0]" value="No" required> No</label>
+        </div>
+      </li>
+    </ul>
+  </form>
+</body>
+</html>`;
+
+const ES_RESIDENCE_NO_INFERENCE_HTML = `<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Solicitud - Permiso de trabajo ES</title></head>
+<body>
+  <form id="application-form">
+    <ul>
+      <li class="application-question"><label><div class="application-label">Nombre completo *</div><input id="es-auth-name" type="text" name="name" required></label></li>
+      <li class="application-question">
+        <label><div class="application-label">¿Tienes permiso de trabajo en España? *</div>
+          <select id="es-auth-spain" name="auth_es" required>
+            <option value="">Selecciona...</option>
+            <option value="si">Sí</option>
+            <option value="no">No</option>
+          </select>
+        </label>
+      </li>
+    </ul>
+  </form>
+</body>
+</html>`;
+
+const GENERIC_SPONSORSHIP_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Generic Sponsorship</title></head>
+<body>
+  <form id="application-form">
+    <ul>
+      <li class="application-question"><label><div class="application-label">Full name *</div><input id="gen-name" type="text" name="name" required></label></li>
+      <li class="application-question">
+        <label><div class="application-label">Will you require us to sponsor you for employment? *</div>
+          <select id="gen-spon" name="spon" required>
+            <option value="">Select...</option>
+            <option value="yes">Yes</option>
+            <option value="no">No</option>
+          </select>
+        </label>
+      </li>
+    </ul>
+  </form>
+</body>
+</html>`;
+
+test('Browser regression: generic work auth and sponsorship are not applied to unconfirmed countries or H-1B/PR conditions', async (t) => {
+  const server = await createFixtureServer({
+    '/wave-ca': WAVE_CANADA_WORK_AUTH_HTML,
+    '/ih-us': INCLUDED_HEALTH_US_WORK_AUTH_HTML,
+    '/wf-h1b': WEALTHFRONT_H1B_SPONSORSHIP_HTML,
+    '/es-spain': ES_RESIDENCE_NO_INFERENCE_HTML,
+    '/generic-spon': GENERIC_SPONSORSHIP_HTML
+  });
+  const browser = await launchExtensionBrowser();
+
+  t.after(async () => {
+    await browser.close().catch(() => {});
+    await server.close().catch(() => {});
+  });
+
+  await setTestProfileStorage(browser, {
+    personal: {
+      firstName: 'Alex',
+      firstSurname: 'Garcia',
+      email: 'alex.garcia@example.com'
+    },
+    location: {
+      countryEn: 'Spain',
+      countryEs: 'España',
+      countryIso: 'ES',
+      nationalityEn: 'Spanish',
+      nationalityEs: 'Española'
+    },
+    screening: {
+      authorizedToWork: 'yes',
+      requireSponsorship: 'no'
+    }
+  });
+
+  // 1. Wave (Canada)
+  const waveRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/wave-ca`, { waitForStoredCv: false });
+  try {
+    const s = await browser.cdp.evaluate(
+      waveRun.formSession,
+      `({
+        name: document.getElementById('wave-ca-name').value,
+        auth: document.getElementById('wave-ca-auth').value,
+        mark: document.getElementById('wave-ca-auth').getAttribute('data-job-autofill-mark') || ''
+      })`
+    );
+    assert.equal(s.name, 'Alex Garcia');
+    assert.equal(s.auth, '');
+    assert.equal(s.mark, 'pending');
+    assert.ok(waveRun.popupResult.pendingRequiredItems.some((txt) => /Canada/i.test(txt)));
+  } finally {
+    await waveRun.cleanup();
+  }
+
+  // 2. Included Health (US auth + paired sponsorship)
+  const ihRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/ih-us`, { waitForStoredCv: false });
+  try {
+    const s = await browser.cdp.evaluate(
+      ihRun.formSession,
+      `({
+        name: document.getElementById('ih-name').value,
+        authYes: document.getElementById('ih-auth-yes').checked,
+        authNo: document.getElementById('ih-auth-no').checked,
+        sponYes: document.getElementById('ih-spon-yes').checked,
+        sponNo: document.getElementById('ih-spon-no').checked
+      })`
+    );
+    assert.equal(s.name, 'Alex Garcia');
+    assert.equal(s.authYes, false);
+    assert.equal(s.authNo, false);
+    assert.equal(s.sponYes, false);
+    assert.equal(s.sponNo, false);
+    assert.ok(ihRun.popupResult.pendingRequiredItems.some((txt) => /United States/i.test(txt)));
+    assert.ok(ihRun.popupResult.pendingRequiredItems.some((txt) => /sponsorship/i.test(txt)));
+  } finally {
+    await ihRun.cleanup();
+  }
+
+  // 3. Wealthfront (H-1B sponsorship)
+  const wfRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/wf-h1b`, { waitForStoredCv: false });
+  try {
+    const s = await browser.cdp.evaluate(
+      wfRun.formSession,
+      `({
+        name: document.getElementById('wf-us-name').value,
+        sponYes: document.getElementById('wf-spon-yes').checked,
+        sponNo: document.getElementById('wf-spon-no').checked
+      })`
+    );
+    assert.equal(s.name, 'Alex Garcia');
+    assert.equal(s.sponYes, false);
+    assert.equal(s.sponNo, false);
+    assert.ok(wfRun.popupResult.pendingRequiredItems.some((txt) => /H-1B/i.test(txt)));
+  } finally {
+    await wfRun.cleanup();
+  }
+
+  // 4. Spain-specific question stays unanswered (no inference from residence/nationality)
+  const esRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/es-spain`, { waitForStoredCv: false });
+  try {
+    const s = await browser.cdp.evaluate(
+      esRun.formSession,
+      `({
+        name: document.getElementById('es-auth-name').value,
+        auth: document.getElementById('es-auth-spain').value,
+        mark: document.getElementById('es-auth-spain').getAttribute('data-job-autofill-mark') || ''
+      })`
+    );
+    assert.equal(s.name, 'Alex Garcia');
+    assert.equal(s.auth, '');
+    assert.equal(s.mark, 'pending');
+  } finally {
+    await esRun.cleanup();
+  }
+
+  // 5. Generic country-neutral question ("require us to sponsor you") still fills "no"
+  const genRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/generic-spon`, { waitForStoredCv: false });
+  try {
+    const s = await browser.cdp.evaluate(
+      genRun.formSession,
+      `({
+        name: document.getElementById('gen-name').value,
+        spon: document.getElementById('gen-spon').value
+      })`
+    );
+    assert.equal(s.name, 'Alex Garcia');
+    assert.equal(s.spon, 'no');
+  } finally {
+    await genRun.cleanup();
+  }
+});
