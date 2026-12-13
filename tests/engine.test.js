@@ -2609,3 +2609,432 @@ test('Declaration and privacy consent guards (EN/ES): NDA, background checks, id
     'nonCompeteAgreement'
   );
 });
+
+test('Name field guards (EN/ES): pronunciation, referrer/third-party, and conditional legal/alternate names stay blank', () => {
+  // 1. Affirm-style Greenhouse form: First Name, Last Name, Preferred Name, Name Pronunciation, Pronouns
+  const affirmFields = [
+    { tagName: 'input', type: 'text', id: 'first_name', label: 'First Name *' },
+    { tagName: 'input', type: 'text', id: 'last_name', label: 'Last Name *' },
+    { tagName: 'input', type: 'text', id: 'question_33220215003', label: 'Preferred Name *' },
+    { tagName: 'input', type: 'text', id: 'question_33220216003', label: 'Name Pronunciation' },
+    { tagName: 'select', id: 'question_33220217003', label: 'Pronouns *' }
+  ];
+  assert.deepEqual(engine.resolveFormClassifications(affirmFields), [
+    'firstName',
+    'lastName',
+    'preferredName',
+    'customCheck',
+    'pronouns'
+  ]);
+  assert.equal(engine.resolveFieldValue('firstName', sampleProfile, affirmFields[0]).value, 'Alex');
+  assert.equal(engine.resolveFieldValue('preferredName', sampleProfile, affirmFields[2]).value, 'Alex');
+  assert.equal(engine.resolveFieldValue('customCheck', sampleProfile, affirmFields[3]), null);
+
+  // 2. Palantir-style Lever form: Full name, Preferred Name, Name Pronunciation | How do you pronounce your name?
+  const palantirFields = [
+    { tagName: 'input', type: 'text', name: 'name', label: 'Full name *' },
+    {
+      tagName: 'input',
+      type: 'text',
+      name: 'cards[1][field0]',
+      label: 'Preferred Name | What would you like us to call you?'
+    },
+    {
+      tagName: 'input',
+      type: 'text',
+      name: 'cards[1][field1]',
+      label: 'Name Pronunciation | How do you pronounce your name?'
+    }
+  ];
+  assert.deepEqual(engine.resolveFormClassifications(palantirFields), [
+    'fullName',
+    'preferredName',
+    'customCheck'
+  ]);
+  assert.equal(engine.resolveFieldValue('fullName', sampleProfile, palantirFields[0]).value, 'Alex García López');
+  assert.equal(engine.resolveFieldValue('preferredName', sampleProfile, palantirFields[1]).value, 'Alex');
+  assert.equal(engine.resolveFieldValue('customCheck', sampleProfile, palantirFields[2]), null);
+
+  // 3. Wave-style Lever form: Full name + employee referral name question
+  const waveFields = [
+    { tagName: 'input', type: 'text', name: 'name', label: 'Full name *' },
+    {
+      tagName: 'input',
+      type: 'text',
+      name: 'cards[2][field0]',
+      label: 'If you were referred by a Wave employee, please provide the name of the person who referred you here.'
+    }
+  ];
+  assert.deepEqual(engine.resolveFormClassifications(waveFields), ['fullName', 'customCheck']);
+  assert.equal(engine.resolveFieldValue('customCheck', sampleProfile, waveFields[1]), null);
+
+  // 4. Cloudflare-style Greenhouse form: First Name, Last Name, Preferred First Name, Legal Name (if different than above)
+  const cloudflareFields = [
+    { tagName: 'input', type: 'text', id: 'first_name', label: 'First Name *' },
+    { tagName: 'input', type: 'text', id: 'last_name', label: 'Last Name *' },
+    { tagName: 'input', type: 'text', id: 'preferred_name', label: 'Preferred First Name' },
+    { tagName: 'input', type: 'text', id: 'question_69040511', label: 'Legal Name (if different than above)' }
+  ];
+  assert.deepEqual(engine.resolveFormClassifications(cloudflareFields), [
+    'firstName',
+    'lastName',
+    'preferredName',
+    'customCheck'
+  ]);
+  assert.equal(engine.resolveFieldValue('customCheck', sampleProfile, cloudflareFields[3]), null);
+
+  // 5. Standalone Legal Name / Full Legal Name / Legal Full Name alongside First Name or Full Name also stays blank
+  assert.deepEqual(
+    engine.resolveFormClassifications([
+      { tagName: 'input', type: 'text', label: 'First Name' },
+      { tagName: 'input', type: 'text', label: 'Last Name' },
+      { tagName: 'input', type: 'text', label: 'Legal Name' },
+      { tagName: 'input', type: 'text', label: 'Full Legal Name' },
+      { tagName: 'input', type: 'text', label: 'Legal Full Name' }
+    ]),
+    ['firstName', 'lastName', 'customCheck', 'customCheck', 'customCheck']
+  );
+  assert.deepEqual(
+    engine.resolveFormClassifications([
+      { tagName: 'input', type: 'text', label: 'Nombre completo' },
+      { tagName: 'input', type: 'text', label: 'Nombre legal' }
+    ]),
+    ['fullName', 'customCheck']
+  );
+
+  // 6. Bilingual (EN/ES) siblings for pronunciation, referrer/3rd-party, conditional/former/meta name questions
+  const nonCandidateNameFields = [
+    // Pronunciation / phonetics (EN & ES)
+    { tagName: 'input', type: 'text', label: 'How do you pronounce your name?' },
+    { tagName: 'input', type: 'text', label: 'How is your name pronounced?' },
+    { tagName: 'input', type: 'text', label: 'Preferred Name Pronunciation' },
+    { tagName: 'input', type: 'text', label: 'First Name Pronunciation' },
+    { tagName: 'input', type: 'text', label: 'Phonetic Spelling' },
+    { tagName: 'input', type: 'text', label: 'Name (Phonetic)' },
+    { tagName: 'input', type: 'text', id: 'namePronunciation', label: '' },
+    { tagName: 'input', type: 'text', label: 'Pronunciacion del nombre' },
+    { tagName: 'input', type: 'text', label: 'Como se pronuncia tu nombre?' },
+    { tagName: 'input', type: 'text', label: 'Como pronuncias tu nombre?' },
+    { tagName: 'input', type: 'text', label: 'Nombre fonetico' },
+    { tagName: 'input', type: 'text', label: 'Transcripcion fonetica del nombre' },
+    // Referrer / recommender / 3rd party (EN & ES)
+    { tagName: 'input', type: 'text', label: 'Who referred you?' },
+    { tagName: 'input', type: 'text', label: 'Referred by (Full Name)' },
+    { tagName: 'input', type: 'text', label: "Referrer's First Name" },
+    { tagName: 'input', type: 'text', label: 'Employee Referral Name' },
+    { tagName: 'input', type: 'text', label: 'Name of person who recommended you' },
+    { tagName: 'input', type: 'text', label: 'Did someone refer you? Enter their name' },
+    { tagName: 'input', type: 'text', label: 'If you know someone at Acme, share their name' },
+    { tagName: 'input', type: 'text', label: 'Emergency Contact Full Name' },
+    { tagName: 'input', type: 'text', label: "Manager's First Name" },
+    { tagName: 'input', type: 'text', label: 'Nombre de la persona que te recomendo' },
+    { tagName: 'input', type: 'text', label: 'Nombre de quien te refirio' },
+    { tagName: 'input', type: 'text', label: 'Si fuiste referido por alguien, indica su nombre' },
+    { tagName: 'input', type: 'text', label: 'Nombre completo del recomendador' },
+    { tagName: 'input', type: 'text', label: 'Nombre del referente' },
+    { tagName: 'input', type: 'text', label: 'Nombre completo del reclutador' },
+    { tagName: 'input', type: 'text', label: 'Nombre de contacto de emergencia' },
+    // Conditional / alternate / former / meta questions (EN & ES)
+    { tagName: 'input', type: 'text', label: 'Legal Name (if different from above)' },
+    { tagName: 'input', type: 'text', label: 'Legal Name (if different from preferred name)' },
+    { tagName: 'input', type: 'text', label: 'Legal First Name (if different)' },
+    { tagName: 'input', type: 'text', label: 'Full Legal Name (only if different)' },
+    { tagName: 'input', type: 'text', label: 'Nombre legal (si es diferente al anterior)' },
+    { tagName: 'input', type: 'text', label: 'Nombre legal (si es distinto del anterior)' },
+    { tagName: 'input', type: 'text', label: 'Nombre legal completo (solo si es diferente)' },
+    { tagName: 'input', type: 'text', label: 'Former Last Name' },
+    { tagName: 'input', type: 'text', label: 'Maiden Name' },
+    { tagName: 'input', type: 'text', label: 'Other Names Used' },
+    { tagName: 'input', type: 'text', label: 'Nombre anterior' },
+    { tagName: 'input', type: 'text', label: 'Apellido de soltera' },
+    { tagName: 'input', type: 'text', label: 'Has your name changed?' },
+    { tagName: 'select', label: 'Does your name match your passport?' },
+    { tagName: 'textarea', label: 'Your name details or explanation' }
+  ];
+
+  for (const field of nonCandidateNameFields) {
+    const kind = engine.classifyFieldRaw(field);
+    assert.equal(kind, 'customCheck', `Expected customCheck for non-candidate name field: ${field.label || field.id}`);
+    assert.equal(
+      engine.resolveFieldValue(kind, sampleProfile, field),
+      null,
+      `Expected null resolved value for: ${field.label || field.id}`
+    );
+  }
+
+  // 7. Positive guards: legitimate First Name, Full Name, Preferred Name, Workday Legal Name section, Pronouns
+  assert.equal(
+    engine.classifyFieldRaw({ tagName: 'input', type: 'text', id: 'q1', label: 'Preferred First Name' }),
+    'preferredName'
+  );
+  assert.equal(
+    engine.classifyFieldRaw({
+      tagName: 'input',
+      type: 'text',
+      label: 'Preferred Name (if different from legal name)'
+    }),
+    'preferredName'
+  );
+  assert.equal(
+    engine.classifyFieldRaw({ tagName: 'input', type: 'text', label: 'Nombre preferido' }),
+    'preferredName'
+  );
+  assert.equal(
+    engine.classifyFieldRaw({
+      tagName: 'input',
+      type: 'text',
+      label: 'First Name',
+      groupLabel: 'Name and Address'
+    }),
+    'firstName'
+  );
+  assert.deepEqual(
+    engine.resolveFormClassifications([
+      {
+        tagName: 'input',
+        type: 'text',
+        dataAutomationId: 'legalNameSection_firstName',
+        groupLabel: 'Legal Name',
+        label: 'First Name *'
+      },
+      {
+        tagName: 'input',
+        type: 'text',
+        dataAutomationId: 'legalNameSection_lastName',
+        groupLabel: 'Legal Name',
+        label: 'Last Name *'
+      }
+    ]),
+    ['firstName', 'lastName']
+  );
+  assert.equal(
+    engine.classifyFieldRaw({ tagName: 'input', type: 'text', id: 'preferredPronoun', label: '' }),
+    'pronouns'
+  );
+  const noPreferredProfile = normalizeProfile({
+    personal: { firstName: 'Alex', firstSurname: 'García', secondSurname: 'López' }
+  });
+  assert.equal(
+    engine.resolveFieldValue('preferredName', noPreferredProfile, { tagName: 'input', label: 'Preferred Name' }).value,
+    'Alex'
+  );
+});
+
+test('Referral source (EN/ES): recognizes past-tense/alt phrasings, prefers exact match, and leaves ambiguous variants pending', () => {
+  // 1. Palantir: "Please tell us how you heard about this opportunity." select with exact "LinkedIn"
+  const palantirSelect = {
+    tagName: 'select',
+    label: 'Please tell us how you heard about this opportunity.',
+    options: [
+      { value: '', text: 'Select...' },
+      { value: '1', text: 'Agency or Non-Palantir Recruiter' },
+      { value: '2', text: 'Glassdoor' },
+      { value: '3', text: 'Job Board (Indeed, Monster, etc.)' },
+      { value: '4', text: 'LinkedIn' },
+      { value: '5', text: 'Palantir Website' },
+      { value: '6', text: 'Other' }
+    ]
+  };
+  assert.equal(engine.classifyFieldRaw(palantirSelect), 'referralSource');
+  const palantirRes = engine.resolveFieldValue('referralSource', sampleProfile, palantirSelect);
+  assert.equal(engine.pickOptionForResolved(palantirSelect.options, palantirRes).value, '4');
+
+  // 2. Wealthfront: "How did you hear about us?" radio with "LinkedIn Job Postings" vs "LinkedIn Advertising" -> null (pending)
+  const wealthfrontRadio = {
+    tagName: 'input',
+    type: 'radio',
+    label: 'How did you hear about us?',
+    options: [
+      { value: 'LinkedIn Job Postings', text: 'LinkedIn Job Postings' },
+      { value: 'LinkedIn Advertising', text: 'LinkedIn Advertising' },
+      { value: 'Glassdoor', text: 'Glassdoor' },
+      { value: 'Indeed', text: 'Indeed' },
+      { value: 'Social Media (Facebook, Instagram, Twitter, etc.)', text: 'Social Media (Facebook, Instagram, Twitter, etc.)' },
+      { value: 'Other', text: 'Other' }
+    ]
+  };
+  assert.equal(engine.classifyFieldRaw(wealthfrontRadio), 'referralSource');
+  const wealthfrontRes = engine.resolveFieldValue('referralSource', sampleProfile, wealthfrontRadio);
+  assert.equal(engine.pickOptionForResolved(wealthfrontRadio.options, wealthfrontRes), null);
+
+  // 3. Sysdig (control): "How did you hear about this job?" free-text input fills "LinkedIn"
+  const sysdigInput = { tagName: 'input', type: 'text', label: 'How did you hear about this job?' };
+  assert.equal(engine.classifyFieldRaw(sysdigInput), 'referralSource');
+  assert.equal(engine.resolveFieldValue('referralSource', sampleProfile, sysdigInput).value, 'LinkedIn');
+
+  // 4. Exact match wins even when distinct LinkedIn variants are also present
+  const exactWithVariants = [
+    { value: 'ads', text: 'LinkedIn Advertising' },
+    { value: 'exact', text: 'LinkedIn' },
+    { value: 'jobs', text: 'LinkedIn Job Postings' }
+  ];
+  assert.equal(engine.pickOptionForResolved(exactWithVariants, wealthfrontRes).value, 'exact');
+
+  // 5. Explicit specific source in profile resolves unambiguously on Wealthfront and falls back on Palantir
+  const adsProfile = normalizeProfile({ screening: { referralSource: 'LinkedIn Advertising' } });
+  const adsRes = engine.resolveFieldValue('referralSource', adsProfile, wealthfrontRadio);
+  assert.equal(engine.pickOptionForResolved(wealthfrontRadio.options, adsRes).value, 'LinkedIn Advertising');
+  assert.equal(engine.pickOptionForResolved(palantirSelect.options, adsRes).value, '4');
+
+  // 6. Single unambiguous LinkedIn variant is allowed, and non-LinkedIn fallback still works when no LinkedIn exists
+  const singleVariant = [
+    { value: 'li', text: 'LinkedIn (Job Board)' },
+    { value: 'gd', text: 'Glassdoor' }
+  ];
+  assert.equal(engine.pickOptionForResolved(singleVariant, wealthfrontRes).value, 'li');
+
+  const noLinkedInOptions = [
+    { value: 'ev', text: 'University Event' },
+    { value: 'jb', text: 'Online Job Board' },
+    { value: 'ot', text: 'Other' }
+  ];
+  assert.equal(engine.pickOptionForResolved(noLinkedInOptions, wealthfrontRes).value, 'jb');
+
+  // 7. Bilingual (EN/ES) ambiguity guards across sources
+  const esAmbiguousLinkedIn = [
+    { value: 'jobs', text: 'LinkedIn (Ofertas de empleo)' },
+    { value: 'ads', text: 'LinkedIn (Publicidad)' },
+    { value: 'sm', text: 'Redes sociales' }
+  ];
+  assert.equal(engine.pickOptionForResolved(esAmbiguousLinkedIn, wealthfrontRes), null);
+
+  const indeedRes = engine.resolveFieldValue(
+    'referralSource',
+    normalizeProfile({ screening: { referralSource: 'Indeed' } }),
+    wealthfrontRadio
+  );
+  assert.equal(
+    engine.pickOptionForResolved(
+      [
+        { value: 'jobs', text: 'Indeed Job Postings' },
+        { value: 'ads', text: 'Indeed Sponsored Ads' }
+      ],
+      indeedRes
+    ),
+    null
+  );
+
+  const referralRes = engine.resolveFieldValue(
+    'referralSource',
+    normalizeProfile({ screening: { referralSource: 'Referral' } }),
+    wealthfrontRadio
+  );
+  assert.equal(
+    engine.pickOptionForResolved(
+      [
+        { value: 'emp', text: 'Employee Referral' },
+        { value: 'ext', text: 'External Referral' }
+      ],
+      referralRes
+    ),
+    null
+  );
+
+  // 8. Bilingual (EN/ES) question phrasings & negative guard
+  const referralQuestions = [
+    'Please tell us how you heard about this opportunity.',
+    'How you heard about this role',
+    'Where did you see this opening?',
+    'How did you come across this position?',
+    'What brought you to apply?',
+    'Cuentanos como te enteraste de esta oferta',
+    'Como nos has conocido?',
+    'Donde viste la oferta?',
+    'Por que medio supiste de esta vacante?',
+    'Fuente de la candidatura'
+  ];
+  for (const label of referralQuestions) {
+    assert.equal(
+      engine.classifyFieldRaw({ tagName: 'select', label }),
+      'referralSource',
+      `Expected referralSource for: ${label}`
+    );
+  }
+  assert.notEqual(
+    engine.classifyFieldRaw({ tagName: 'select', label: 'Have you heard of our company before?' }),
+    'referralSource'
+  );
+});
+
+test('Target job location vs residence (EN/ES): AiFi/Sysdig applying-for location stays blank while Current location fills', () => {
+  // 1. AiFi Lever topology: opportunityLocationId select + Current location input
+  const aifiFields = [
+    {
+      tagName: 'select',
+      name: 'opportunityLocationId',
+      label: 'Which location are you applying for?',
+      options: [
+        { value: '', text: 'Select...' },
+        { value: 'eu', text: 'Europe' },
+        { value: 'lis', text: 'Lisbon' },
+        { value: 'mad', text: 'Madrid' }
+      ]
+    },
+    { tagName: 'input', type: 'text', name: 'location', id: 'location-input', label: 'Current location' }
+  ];
+  assert.deepEqual(engine.resolveFormClassifications(aifiFields), ['customCheck', 'location']);
+  assert.equal(engine.resolveFieldValue('customCheck', sampleProfile, aifiFields[0]), null);
+  assert.equal(engine.resolveFieldValue('location', sampleProfile, aifiFields[1]).value, 'Madrid, Spain');
+
+  // 2. Sysdig Lever topology: required opportunityLocationId select ("Flexible, Spain" vs "Flexible - Serbia") + Current location
+  const sysdigFields = [
+    {
+      tagName: 'select',
+      name: 'opportunityLocationId',
+      label: 'Which location are you applying for? *',
+      options: [
+        { value: '', text: 'Select...' },
+        { value: 'es', text: 'Flexible, Spain' },
+        { value: 'rs', text: 'Flexible - Serbia' }
+      ]
+    },
+    { tagName: 'input', type: 'text', name: 'location', id: 'location-input', label: 'Current location' }
+  ];
+  assert.deepEqual(engine.resolveFormClassifications(sysdigFields), ['customCheck', 'location']);
+  assert.equal(engine.resolveFieldValue('customCheck', sampleProfile, sysdigFields[0]), null);
+  assert.equal(engine.resolveFieldValue('location', sampleProfile, sysdigFields[1]).value, 'Madrid, Spain');
+
+  // 3. Bilingual (EN/ES) target job/office location prompts must NOT infer from residence
+  const targetLocationPrompts = [
+    { tagName: 'select', label: 'What location are you applying to?' },
+    { tagName: 'select', label: 'Which office are you applying for?' },
+    { tagName: 'select', label: 'Preferred work location' },
+    { tagName: 'select', label: 'Desired job location' },
+    { tagName: 'select', label: 'Office location' },
+    { tagName: 'select', label: 'Which city would you like to work in?' },
+    { tagName: 'select', label: 'Which country are you applying to?' },
+    { tagName: 'select', label: 'Location preference' },
+    { tagName: 'input', type: 'text', id: 'jobLocation', label: 'Location' },
+    { tagName: 'select', label: 'Para que ubicacion estas aplicando?' },
+    { tagName: 'select', label: 'A que ubicacion presentas tu candidatura?' },
+    { tagName: 'select', label: 'Ubicacion del puesto' },
+    { tagName: 'select', label: 'Ubicacion deseada' },
+    { tagName: 'select', label: 'Oficina preferida' },
+    { tagName: 'select', label: 'En que ciudad te gustaria trabajar?' },
+    { tagName: 'select', label: 'Para que pais solicitas el puesto?' },
+    { tagName: 'select', label: 'Preferencia de ubicacion' }
+  ];
+  for (const field of targetLocationPrompts) {
+    assert.equal(
+      engine.classifyFieldRaw(field),
+      'customCheck',
+      `Expected customCheck for target job location field: ${field.label || field.id}`
+    );
+    assert.equal(engine.resolveFieldValue('customCheck', sampleProfile, field), null);
+  }
+
+  // 4. Positive guards: candidate residence/location fields still classify and fill normally (EN/ES)
+  const residenceFields = [
+    [{ tagName: 'input', type: 'text', label: 'Current location' }, 'location'],
+    [{ tagName: 'input', type: 'text', label: 'Ubicacion actual' }, 'location'],
+    [{ tagName: 'input', type: 'text', label: 'Where are you currently located?' }, 'location'],
+    [{ tagName: 'input', type: 'text', label: 'Donde resides?' }, 'location'],
+    [{ tagName: 'input', type: 'text', label: 'Lugar de residencia' }, 'location'],
+    [{ tagName: 'input', type: 'text', label: 'Location (City)*' }, 'city'],
+    [{ tagName: 'select', label: 'Country of residence *' }, 'country'],
+    [{ tagName: 'select', label: 'Pais de residencia' }, 'country']
+  ];
+  for (const [field, expected] of residenceFields) {
+    assert.equal(engine.classifyFieldRaw(field), expected, `Expected ${expected} for residence field: ${field.label}`);
+  }
+});

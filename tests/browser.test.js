@@ -1466,3 +1466,281 @@ test('Browser regression: declarations on Woven, Wave, and Sysdig forms stay unc
     }
   });
 });
+
+test('Browser regression: non-candidate name fields stay blank and referralSource prefers exact match or stays pending when ambiguous', async () => {
+  const affirmHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Affirm</title></head><body>
+    <form id="app">
+      <label for="first_name">First Name *</label><input id="first_name" type="text" required>
+      <label for="last_name">Last Name *</label><input id="last_name" type="text" required>
+      <label for="pref">Preferred Name *</label><input id="pref" type="text" required>
+      <label for="pron">Name Pronunciation</label><input id="pron" type="text">
+    </form></body></html>`;
+
+  const palantirHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Palantir</title></head><body>
+    <form id="app">
+      <ul>
+        <li class="application-question"><label><div class="application-label">Full name <span class="required">*</span></div><div class="application-field"><input id="pal-name" type="text" name="name" required></div></label></li>
+        <li class="application-question custom-question"><div class="application-label"><div class="text">Preferred Name | What would you like us to call you?</div></div><div class="application-field"><input id="pal-pref" type="text" name="cards[1][field0]"></div></li>
+        <li class="application-question custom-question"><div class="application-label"><div class="text">Name Pronunciation | How do you pronounce your name?</div></div><div class="application-field"><input id="pal-pron" type="text" name="cards[1][field1]"></div></li>
+        <li class="application-question custom-question"><div class="application-label"><div class="text">Please tell us how you heard about this opportunity.<span class="required">*</span></div></div><div class="application-field"><select id="pal-hear" name="cards[2][field0]" required><option value="">Select...</option><option value="Indeed">Indeed</option><option value="LinkedIn">LinkedIn</option><option value="Other">Other</option></select></div></li>
+      </ul>
+    </form></body></html>`;
+
+  const waveRefHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Wave</title></head><body>
+    <form id="app">
+      <ul>
+        <li class="application-question"><label><div class="application-label">Full name <span class="required">*</span></div><div class="application-field"><input id="wave-name" type="text" name="name" required></div></label></li>
+        <li class="application-question custom-question"><div class="application-label"><div class="text">If you were referred by a Wave employee, please provide the name of the person who referred you here.</div></div><div class="application-field"><input id="wave-ref" type="text" name="cards[1][field0]"></div></li>
+      </ul>
+    </form></body></html>`;
+
+  const cloudflareHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Cloudflare</title></head><body>
+    <form id="app">
+      <label for="first_name">First Name *</label><input id="first_name" type="text" required>
+      <label for="last_name">Last Name *</label><input id="last_name" type="text" required>
+      <label for="preferred_name">Preferred First Name</label><input id="preferred_name" type="text">
+      <label for="legal_q">Legal Name (if different than above)</label><input id="legal_q" type="text">
+    </form></body></html>`;
+
+  const wealthfrontHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Wealthfront</title></head><body>
+    <form id="app">
+      <ul>
+        <li class="application-question"><label><div class="application-label">Full name <span class="required">*</span></div><div class="application-field"><input id="wf-name" type="text" name="name" required></div></label></li>
+        <li class="application-question custom-question">
+          <div class="application-label"><div class="text">How did you hear about us?<span class="required">*</span></div></div>
+          <div class="application-field"><ul data-qa="multiple-choice">
+            <li><label><input id="wf-li-jobs" type="radio" name="cards[1][field2]" value="LinkedIn Job Postings" required><span>LinkedIn Job Postings</span></label></li>
+            <li><label><input id="wf-li-ads" type="radio" name="cards[1][field2]" value="LinkedIn Advertising" required><span>LinkedIn Advertising</span></label></li>
+            <li><label><input id="wf-social" type="radio" name="cards[1][field2]" value="Social Media (Facebook, Instagram, Twitter, etc.)" required><span>Social Media (Facebook, Instagram, Twitter, etc.)</span></label></li>
+          </ul></div>
+        </li>
+      </ul>
+    </form></body></html>`;
+
+  const sysdigRefHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Sysdig</title></head><body>
+    <form id="app">
+      <ul>
+        <li class="application-question"><label><div class="application-label">Full name <span class="required">*</span></div><div class="application-field"><input id="sd-name" type="text" name="name" required></div></label></li>
+        <li class="application-question custom-question"><div class="application-label"><div class="text">How did you hear about this job?<span class="required">*</span></div></div><div class="application-field"><input id="sd-hear" type="text" name="cards[1][field0]" required></div></li>
+      </ul>
+    </form></body></html>`;
+
+  const aifiLocHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>AiFi</title></head><body>
+    <form id="app">
+      <ul>
+        <li class="application-question" data-qa="opportunity-location-question">
+          <div class="application-label">Which location are you applying for?</div>
+          <div class="application-field"><div class="application-dropdown">
+            <select id="aifi-job-loc" name="opportunityLocationId" class="opportunity-location">
+              <option value="">Select...</option>
+              <option value="eu">Europe</option>
+              <option value="lis">Lisbon</option>
+              <option value="mad">Madrid</option>
+            </select>
+          </div></div>
+        </li>
+        <li class="application-question"><label><div class="application-label">Full name <span class="required">*</span></div><div class="application-field"><input id="aifi-name" type="text" name="name" required></div></label></li>
+        <li class="application-question" data-qa="structured-contact-location-question"><label><div class="application-label">Current location</div><div class="application-field"><input id="aifi-cur-loc" type="text" name="location"></div></label></li>
+      </ul>
+    </form></body></html>`;
+
+  const sysdigLocHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Sysdig Location</title></head><body>
+    <form id="app">
+      <ul>
+        <li class="application-question" data-qa="opportunity-location-question">
+          <div class="application-label">Which location are you applying for?<span class="required">*</span></div>
+          <div class="application-field"><div class="application-dropdown">
+            <select id="sd-job-loc" name="opportunityLocationId" class="opportunity-location" required>
+              <option value="">Select...</option>
+              <option value="es">Flexible, Spain</option>
+              <option value="rs">Flexible - Serbia</option>
+            </select>
+          </div></div>
+        </li>
+        <li class="application-question"><label><div class="application-label">Full name <span class="required">*</span></div><div class="application-field"><input id="sd-loc-name" type="text" name="name" required></div></label></li>
+        <li class="application-question" data-qa="structured-contact-location-question"><label><div class="application-label">Current location</div><div class="application-field"><input id="sd-cur-loc" type="text" name="location"></div></label></li>
+      </ul>
+    </form></body></html>`;
+
+  const server = await createFixtureServer({
+    '/affirm': affirmHtml,
+    '/palantir': palantirHtml,
+    '/wave-ref': waveRefHtml,
+    '/cloudflare': cloudflareHtml,
+    '/wealthfront': wealthfrontHtml,
+    '/sysdig-ref': sysdigRefHtml,
+    '/aifi-loc': aifiLocHtml,
+    '/sysdig-loc': sysdigLocHtml
+  });
+  const browser = await launchExtensionBrowser();
+
+  try {
+    await setTestProfileStorage(browser, {
+      personal: {
+        firstName: 'Alex',
+        firstSurname: 'García',
+        secondSurname: 'López',
+        useBothSurnamesInSingleField: true,
+        email: 'alex.garcia@example.com'
+      },
+      location: {
+        city: 'Madrid',
+        countryEn: 'Spain',
+        countryEs: 'España',
+        countryIso: 'ES'
+      },
+      screening: {
+        referralSource: 'LinkedIn'
+      }
+    });
+
+    const affirmRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/affirm`, { waitForStoredCv: false });
+    try {
+      const s = await browser.cdp.evaluate(
+        affirmRun.formSession,
+        `({
+          first: document.getElementById('first_name').value,
+          last: document.getElementById('last_name').value,
+          pref: document.getElementById('pref').value,
+          pron: document.getElementById('pron').value
+        })`
+      );
+      assert.equal(s.first, 'Alex');
+      assert.equal(s.last, 'García López');
+      assert.equal(s.pref, 'Alex');
+      assert.equal(s.pron, '');
+    } finally {
+      await affirmRun.cleanup();
+    }
+
+    const palantirRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/palantir`, { waitForStoredCv: false });
+    try {
+      const s = await browser.cdp.evaluate(
+        palantirRun.formSession,
+        `({
+          name: document.getElementById('pal-name').value,
+          pref: document.getElementById('pal-pref').value,
+          pron: document.getElementById('pal-pron').value,
+          hear: document.getElementById('pal-hear').value
+        })`
+      );
+      assert.equal(s.name, 'Alex García López');
+      assert.equal(s.pref, 'Alex');
+      assert.equal(s.pron, '');
+      assert.equal(s.hear, 'LinkedIn');
+    } finally {
+      await palantirRun.cleanup();
+    }
+
+    const waveRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/wave-ref`, { waitForStoredCv: false });
+    try {
+      const s = await browser.cdp.evaluate(
+        waveRun.formSession,
+        `({
+          name: document.getElementById('wave-name').value,
+          ref: document.getElementById('wave-ref').value
+        })`
+      );
+      assert.equal(s.name, 'Alex García López');
+      assert.equal(s.ref, '');
+    } finally {
+      await waveRun.cleanup();
+    }
+
+    const cfRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/cloudflare`, { waitForStoredCv: false });
+    try {
+      const s = await browser.cdp.evaluate(
+        cfRun.formSession,
+        `({
+          first: document.getElementById('first_name').value,
+          last: document.getElementById('last_name').value,
+          pref: document.getElementById('preferred_name').value,
+          legal: document.getElementById('legal_q').value
+        })`
+      );
+      assert.equal(s.first, 'Alex');
+      assert.equal(s.last, 'García López');
+      assert.equal(s.pref, 'Alex');
+      assert.equal(s.legal, '');
+    } finally {
+      await cfRun.cleanup();
+    }
+
+    const wfRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/wealthfront`, { waitForStoredCv: false });
+    try {
+      const s = await browser.cdp.evaluate(
+        wfRun.formSession,
+        `({
+          name: document.getElementById('wf-name').value,
+          jobsChecked: document.getElementById('wf-li-jobs').checked,
+          adsChecked: document.getElementById('wf-li-ads').checked,
+          socialChecked: document.getElementById('wf-social').checked
+        })`
+      );
+      assert.equal(s.name, 'Alex García López');
+      assert.equal(s.jobsChecked, false);
+      assert.equal(s.adsChecked, false);
+      assert.equal(s.socialChecked, false);
+      assert.ok(wfRun.popupResult.pendingRequiredItems.some((txt) => /How did you hear about us/i.test(txt)));
+    } finally {
+      await wfRun.cleanup();
+    }
+
+    const sdRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/sysdig-ref`, { waitForStoredCv: false });
+    try {
+      const s = await browser.cdp.evaluate(
+        sdRun.formSession,
+        `({
+          name: document.getElementById('sd-name').value,
+          hear: document.getElementById('sd-hear').value
+        })`
+      );
+      assert.equal(s.name, 'Alex García López');
+      assert.equal(s.hear, 'LinkedIn');
+    } finally {
+      await sdRun.cleanup();
+    }
+
+    const aifiRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/aifi-loc`, { waitForStoredCv: false });
+    try {
+      const s = await browser.cdp.evaluate(
+        aifiRun.formSession,
+        `({
+          jobLoc: document.getElementById('aifi-job-loc').value,
+          jobLocMark: document.getElementById('aifi-job-loc').getAttribute('data-job-autofill-mark') || '',
+          name: document.getElementById('aifi-name').value,
+          curLoc: document.getElementById('aifi-cur-loc').value
+        })`
+      );
+      assert.equal(s.jobLoc, '');
+      assert.equal(s.jobLocMark, '');
+      assert.equal(s.name, 'Alex García López');
+      assert.equal(s.curLoc, 'Madrid, Spain');
+    } finally {
+      await aifiRun.cleanup();
+    }
+
+    const sdLocRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/sysdig-loc`, { waitForStoredCv: false });
+    try {
+      const s = await browser.cdp.evaluate(
+        sdLocRun.formSession,
+        `({
+          jobLoc: document.getElementById('sd-job-loc').value,
+          jobLocMark: document.getElementById('sd-job-loc').getAttribute('data-job-autofill-mark') || '',
+          name: document.getElementById('sd-loc-name').value,
+          curLoc: document.getElementById('sd-cur-loc').value
+        })`
+      );
+      assert.equal(s.jobLoc, '');
+      assert.equal(s.jobLocMark, 'pending');
+      assert.equal(s.name, 'Alex García López');
+      assert.equal(s.curLoc, 'Madrid, Spain');
+      assert.ok(sdLocRun.popupResult.pendingRequiredItems.some((txt) => /Which location are you applying for/i.test(txt)));
+    } finally {
+      await sdLocRun.cleanup();
+    }
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+});
