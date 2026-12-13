@@ -10,6 +10,93 @@
 
   const MARK_ATTR = 'data-job-autofill-mark';
   const TOAST_ID = 'job-autofill-toast-root';
+  const FIELD_PROVENANCE = new WeakMap();
+  const atsCaptureState = {
+    active: false,
+    baseline: null,
+    lastSnapshot: null,
+    sawActivity: false,
+    lastActivityAt: 0,
+    mutatedCount: 0,
+    userTouchedDuringCapture: new WeakSet()
+  };
+  let extensionWritingEl = null;
+
+  function getEventControlTarget(event) {
+    if (!event) return null;
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : null;
+    const target = path && path.length > 0 ? path[0] : event.target;
+    if (!target || target.nodeType !== 1) return null;
+    const tag = target.tagName ? target.tagName.toLowerCase() : '';
+    if (tag === 'input' && (target.type || '').toLowerCase() !== 'file') return target;
+    if (tag === 'textarea' || tag === 'select') return target;
+    return null;
+  }
+
+  function getControlTrackedValue(el) {
+    if (!el) return '';
+    if (el.tagName === 'SELECT') return String(el.value || '').trim();
+    if (el.type === 'checkbox' || el.type === 'radio') return String(Boolean(el.checked));
+    return String(el.value || '').trim();
+  }
+
+  function markUserEditedElement(el) {
+    if (!el || el === extensionWritingEl) return;
+    if (atsCaptureState.active) {
+      atsCaptureState.userTouchedDuringCapture.add(el);
+    }
+    FIELD_PROVENANCE.set(el, {
+      origin: 'user',
+      value: getControlTrackedValue(el),
+      userTouched: true
+    });
+  }
+
+  document.addEventListener('input', (event) => {
+    if (!event || !event.isTrusted) return;
+    const target = getEventControlTarget(event);
+    if (target) markUserEditedElement(target);
+  }, true);
+
+  document.addEventListener('change', (event) => {
+    if (!event || !event.isTrusted) return;
+    const target = getEventControlTarget(event);
+    if (target) markUserEditedElement(target);
+  }, true);
+
+  function getFieldProvenance(el, currentVal) {
+    if (!el) {
+      return { fromAtsParser: false, origin: 'unknown', parsedValue: '', userTouched: false };
+    }
+    const entry = FIELD_PROVENANCE.get(el);
+    if (!entry) {
+      return { fromAtsParser: false, origin: 'unknown', parsedValue: '', userTouched: false };
+    }
+    const curr = String(currentVal || '').trim();
+    if (entry.origin === 'ats_parser') {
+      if (entry.userTouched || entry.value !== curr) {
+        // Value changed after the ATS parser wrote it (including programmatic/non-trusted edits)
+        FIELD_PROVENANCE.set(el, {
+          origin: 'user',
+          value: curr,
+          userTouched: true
+        });
+        return { fromAtsParser: false, origin: 'user', parsedValue: '', userTouched: true };
+      }
+      return {
+        fromAtsParser: true,
+        origin: 'ats_parser',
+        parsedValue: entry.value,
+        userTouched: false
+      };
+    }
+    return {
+      fromAtsParser: false,
+      origin: entry.origin || 'unknown',
+      parsedValue: '',
+      userTouched: Boolean(entry.userTouched)
+    };
+  }
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -874,22 +961,32 @@
   }
 
   function setNativeValue(el, value) {
-    const tag = el.tagName.toLowerCase();
-    const proto = tag === 'textarea'
-      ? window.HTMLTextAreaElement.prototype
-      : window.HTMLInputElement.prototype;
-    const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
-    if (descriptor && typeof descriptor.set === 'function') {
-      descriptor.set.call(el, value);
-    } else {
-      el.value = value;
+    extensionWritingEl = el;
+    try {
+      const tag = el.tagName.toLowerCase();
+      const proto = tag === 'textarea'
+        ? window.HTMLTextAreaElement.prototype
+        : window.HTMLInputElement.prototype;
+      const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (descriptor && typeof descriptor.set === 'function') {
+        descriptor.set.call(el, value);
+      } else {
+        el.value = value;
+      }
+      if (el._valueTracker && typeof el._valueTracker.setValue === 'function') {
+        el._valueTracker.setValue('__job_autofill_prev__');
+      }
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new Event('blur', { bubbles: true }));
+    } finally {
+      extensionWritingEl = null;
     }
-    if (el._valueTracker && typeof el._valueTracker.setValue === 'function') {
-      el._valueTracker.setValue('__job_autofill_prev__');
-    }
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    el.dispatchEvent(new Event('blur', { bubbles: true }));
+    FIELD_PROVENANCE.set(el, {
+      origin: 'extension',
+      value: String(value || '').trim(),
+      userTouched: false
+    });
   }
 
   function setSelectValue(el, resolved, engine) {
@@ -2000,6 +2097,11 @@
     const engine = globalThis.JobAutofillEngine;
     const opts = Object.assign({ overwrite: false, phoneFormatOverride: '' }, options || {});
 
+    if (atsCaptureState.active) {
+      syncAtsCaptureState();
+      endAtsCapture();
+    }
+
     clearMarks();
     await expandRepeatableSectionsIfNeeded(profile, engine);
 
@@ -2389,11 +2491,12 @@
         effectiveResolved = engine.resolveFieldValue(fieldKind, profile, item.meta, opts);
       }
 
+      const provenance = getFieldProvenance(el, currentVal);
       const isPostAtsCorrection =
         Boolean(currentVal) &&
         !opts.overwrite &&
         typeof engine.shouldCorrectParsedValue === 'function' &&
-        engine.shouldCorrectParsedValue(fieldKind, currentVal, effectiveResolved, opts);
+        engine.shouldCorrectParsedValue(fieldKind, currentVal, effectiveResolved, opts, provenance);
 
       if (currentVal && !opts.overwrite && !isPostAtsCorrection) {
         skipped++;
@@ -2553,8 +2656,10 @@
       if (!targetInput.files || targetInput.files.length === 0) {
         return { uploaded: false, reason: 'assign_failed' };
       }
+      beginAtsCapture();
       targetInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
       targetInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      syncAtsCaptureState();
 
       const visualTarget = isElementVisible(targetInput, true)
         ? targetInput
@@ -2602,51 +2707,118 @@
     return false;
   }
 
+  function beginAtsCapture() {
+    const snap = snapshotControlValues();
+    atsCaptureState.active = true;
+    atsCaptureState.baseline = snap;
+    atsCaptureState.lastSnapshot = new Map(snap);
+    atsCaptureState.sawActivity = false;
+    atsCaptureState.lastActivityAt = 0;
+    atsCaptureState.mutatedCount = 0;
+    atsCaptureState.userTouchedDuringCapture = new WeakSet();
+  }
+
+  function syncAtsCaptureState() {
+    if (!atsCaptureState.active) return 0;
+    const current = snapshotControlValues();
+    const prev = atsCaptureState.lastSnapshot || atsCaptureState.baseline || new Map();
+    const base = atsCaptureState.baseline || new Map();
+    let changedThisTick = 0;
+
+    for (const [el, rawVal] of current.entries()) {
+      const prevVal = prev.has(el) ? prev.get(el) : undefined;
+      if (!prev.has(el) || prevVal !== rawVal) {
+        changedThisTick++;
+        if (!atsCaptureState.userTouchedDuringCapture.has(el)) {
+          const trimmed = String(rawVal || '').trim();
+          const baseVal = base.has(el) ? String(base.get(el) || '').trim() : '';
+          if (trimmed && (!base.has(el) || trimmed !== baseVal)) {
+            FIELD_PROVENANCE.set(el, {
+              origin: 'ats_parser',
+              value: trimmed,
+              userTouched: false
+            });
+          } else if (!trimmed) {
+            FIELD_PROVENANCE.delete(el);
+          }
+        }
+      }
+    }
+
+    if (changedThisTick > 0) {
+      atsCaptureState.mutatedCount += changedThisTick;
+      atsCaptureState.lastSnapshot = current;
+      atsCaptureState.sawActivity = true;
+      atsCaptureState.lastActivityAt = Date.now();
+    }
+    return changedThisTick;
+  }
+
+  function endAtsCapture() {
+    atsCaptureState.active = false;
+    atsCaptureState.baseline = null;
+    atsCaptureState.lastSnapshot = null;
+  }
+
   async function waitForAtsParser(options) {
     const engine = globalThis.JobAutofillEngine;
     const opts = Object.assign(
       { timeoutMs: 12000, settleMs: 1400, initialGraceMs: 2600, pollMs: 250 },
       options || {}
     );
+    const pollMs = Math.min(opts.pollMs, Math.max(50, Math.floor(opts.settleMs / 2)));
     const start = Date.now();
-    let baseline = snapshotControlValues();
-    let mutatedCount = 0;
-    let lastActivityAt = 0;
-    let sawActivity = false;
+    if (!atsCaptureState.active) {
+      beginAtsCapture();
+    }
+    syncAtsCaptureState();
+    if (hasActiveAtsParsingIndicator(engine)) {
+      atsCaptureState.sawActivity = true;
+      atsCaptureState.lastActivityAt = Date.now();
+    }
 
     while (Date.now() - start < opts.timeoutMs) {
-      await sleep(opts.pollMs);
+      await sleep(pollMs);
       const now = Date.now();
-      const current = snapshotControlValues();
-      let changedThisTick = 0;
-
-      for (const [el, val] of current.entries()) {
-        if (!baseline.has(el) || baseline.get(el) !== val) {
-          changedThisTick++;
-        }
-      }
-      if (changedThisTick > 0) {
-        mutatedCount += changedThisTick;
-        baseline = current;
-        sawActivity = true;
-        lastActivityAt = now;
-      }
+      syncAtsCaptureState();
 
       const busy = hasActiveAtsParsingIndicator(engine);
       if (busy) {
-        sawActivity = true;
-        lastActivityAt = now;
+        atsCaptureState.sawActivity = true;
+        atsCaptureState.lastActivityAt = now;
       }
 
-      if (sawActivity && !busy && now - lastActivityAt >= opts.settleMs) {
-        return { mutatedCount, waitedMs: now - start, timedOut: false, sawActivity: true };
+      if (atsCaptureState.sawActivity && !busy && now - atsCaptureState.lastActivityAt >= opts.settleMs) {
+        const result = {
+          mutatedCount: atsCaptureState.mutatedCount,
+          waitedMs: now - start,
+          timedOut: false,
+          sawActivity: true
+        };
+        endAtsCapture();
+        return result;
       }
-      if (!sawActivity && now - start >= opts.initialGraceMs) {
-        return { mutatedCount: 0, waitedMs: now - start, timedOut: false, sawActivity: false };
+      if (!atsCaptureState.sawActivity && now - start >= opts.initialGraceMs) {
+        const result = {
+          mutatedCount: 0,
+          waitedMs: now - start,
+          timedOut: false,
+          sawActivity: false
+        };
+        endAtsCapture();
+        return result;
       }
     }
 
-    return { mutatedCount, waitedMs: Date.now() - start, timedOut: true, sawActivity };
+    syncAtsCaptureState();
+    const result = {
+      mutatedCount: atsCaptureState.mutatedCount,
+      waitedMs: Date.now() - start,
+      timedOut: true,
+      sawActivity: atsCaptureState.sawActivity
+    };
+    endAtsCapture();
+    return result;
   }
 
   function insertSnippet(text) {

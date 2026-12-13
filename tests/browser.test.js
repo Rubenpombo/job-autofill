@@ -263,7 +263,7 @@ async function seedStorage(browser) {
   );
 }
 
-async function runPopupAutofillOnUrl(browser, formUrl, options = {}) {
+async function openFormTab(browser, formUrl) {
   const { targetId: formTargetId } = await browser.cdp.send('Target.createTarget', { url: formUrl });
   const formSession = await browser.cdp.attach(formTargetId);
 
@@ -281,6 +281,17 @@ async function runPopupAutofillOnUrl(browser, formUrl, options = {}) {
   );
   assert.ok(Number.isInteger(tabId), `Expected tabId for ${formUrl}`);
 
+  return {
+    formTargetId,
+    formSession,
+    tabId,
+    close: async () => {
+      await browser.cdp.send('Target.closeTarget', { targetId: formTargetId }).catch(() => {});
+    }
+  };
+}
+
+async function runPopupOnTab(browser, tabId, options = {}) {
   const popupUrl = `chrome-extension://${browser.extId}/src/popup/popup.html?tabId=${tabId}`;
   const { targetId: popupTargetId } = await browser.cdp.send('Target.createTarget', { url: popupUrl });
   const popupSession = await browser.cdp.attach(popupTargetId);
@@ -303,6 +314,20 @@ async function runPopupAutofillOnUrl(browser, formUrl, options = {}) {
         sel.value = ${JSON.stringify(options.selectCvValue)};
         return sel.value;
       })()`
+    );
+  }
+
+  if (typeof options.correctParsedCoreFields === 'boolean') {
+    await browser.cdp.evaluate(
+      popupSession,
+      `document.getElementById('correctParsedToggle').checked = ${JSON.stringify(options.correctParsedCoreFields)};`
+    );
+  }
+
+  if (typeof options.overwrite === 'boolean') {
+    await browser.cdp.evaluate(
+      popupSession,
+      `document.getElementById('overwriteToggle').checked = ${JSON.stringify(options.overwrite)};`
     );
   }
 
@@ -335,12 +360,59 @@ async function runPopupAutofillOnUrl(browser, formUrl, options = {}) {
     );
   });
 
-  const cleanup = async () => {
+  const closePopup = async () => {
     await browser.cdp.send('Target.closeTarget', { targetId: popupTargetId }).catch(() => {});
-    await browser.cdp.send('Target.closeTarget', { targetId: formTargetId }).catch(() => {});
   };
 
-  return { formSession, popupSession, selectedCv, popupResult, cleanup };
+  return { popupSession, selectedCv, popupResult, closePopup };
+}
+
+async function runPopupAutofillOnUrl(browser, formUrl, options = {}) {
+  const tab = await openFormTab(browser, formUrl);
+  const run = await runPopupOnTab(browser, tab.tabId, options);
+
+  const cleanup = async () => {
+    await run.closePopup();
+    await tab.close();
+  };
+
+  return {
+    formSession: tab.formSession,
+    popupSession: run.popupSession,
+    selectedCv: run.selectedCv,
+    popupResult: run.popupResult,
+    cleanup
+  };
+}
+
+async function typeManualInput(browser, formSession, selector, text) {
+  await browser.cdp.evaluate(
+    formSession,
+    `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) throw new Error('Missing input for selector: ' + ${JSON.stringify(selector)});
+      el.focus();
+      el.select();
+    })()`
+  );
+  await browser.cdp.send(
+    'Input.dispatchKeyEvent',
+    { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 },
+    formSession
+  );
+  await browser.cdp.send(
+    'Input.dispatchKeyEvent',
+    { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 },
+    formSession
+  );
+  await browser.cdp.send('Input.insertText', { text }, formSession);
+  await browser.cdp.evaluate(
+    formSession,
+    `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (el) el.blur();
+    })()`
+  );
 }
 
 const SINGLE_CV_LEVER_HTML = `<!DOCTYPE html>
@@ -687,6 +759,276 @@ test('Browser regression: default stored CV upload, cover letter isolation, and 
       assert.ok(!run.popupResult.className.includes('cv-warning'));
     } finally {
       await run.cleanup();
+    }
+  });
+});
+
+const GREENHOUSE_NO_PARSER_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Greenhouse Local Copy - No Parser</title></head>
+<body>
+  <form id="application_form">
+    <h1>Software Engineer</h1>
+    <div class="field"><label for="first_name">First Name *</label><input id="first_name" type="text" required></div>
+    <div class="field"><label for="last_name">Last Name *</label><input id="last_name" type="text" required></div>
+    <div class="field"><label for="email">Email *</label><input id="email" type="email" required></div>
+    <div class="field"><label for="phone">Phone</label><input id="phone" type="tel"></div>
+  </form>
+</body>
+</html>`;
+
+const ES_LEVER_NO_PARSER_HTML = `<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Lever Local Copy - ES</title></head>
+<body>
+  <form id="appForm">
+    <h1>Desarrollador Backend</h1>
+    <label>Nombre * <input id="nombre" type="text" required></label>
+    <label>Apellidos * <input id="apellidos" type="text" required></label>
+    <label>Correo electronico * <input id="correo" type="email" required></label>
+  </form>
+</body>
+</html>`;
+
+const GREENHOUSE_WITH_ATS_PARSER_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Greenhouse Local Copy - With ATS Parser</title></head>
+<body>
+  <form id="application_form">
+    <h1>Senior Engineer</h1>
+    <div class="field">
+      <label for="resume">Resume/CV *</label>
+      <input type="file" id="resume" name="job_application[resume]" accept=".pdf,.doc,.docx">
+    </div>
+    <div class="field"><label for="first_name">First Name *</label><input id="first_name" type="text" required></div>
+    <div class="field"><label for="last_name">Last Name *</label><input id="last_name" type="text" required></div>
+    <div class="field"><label for="email">Email *</label><input id="email" type="email" required></div>
+    <div class="field"><label for="phone">Phone</label><input id="phone" type="tel"></div>
+    <div class="field"><label for="linkedin">LinkedIn Profile</label><input id="linkedin" type="url"></div>
+  </form>
+  <script>
+    window.__parserRuns = 0;
+    document.getElementById('resume').addEventListener('change', (e) => {
+      if (!e.target.files || e.target.files.length === 0) return;
+      window.__parserRuns++;
+      setTimeout(() => {
+        document.getElementById('first_name').value = 'Alex';
+        document.getElementById('last_name').value = 'Garcia';
+        document.getElementById('email').value = 'parsed.wrong@example.invalid';
+        document.getElementById('phone').value = '600123456';
+        document.getElementById('linkedin').value = 'linkedin.com/in/alex-garcia-example';
+      }, 40);
+    });
+  </script>
+</body>
+</html>`;
+
+test('Browser regression: ATS core field correction only modifies parser-identified values when Overwrite is off', async (t) => {
+  const server = await createFixtureServer({
+    '/gh-no-parser': GREENHOUSE_NO_PARSER_HTML,
+    '/es-lever-no-parser': ES_LEVER_NO_PARSER_HTML,
+    '/gh-with-parser': GREENHOUSE_WITH_ATS_PARSER_HTML
+  });
+  const browser = await launchExtensionBrowser();
+
+  t.after(async () => {
+    await browser.close();
+    await server.close();
+  });
+
+  await seedStorage(browser);
+
+  await t.test('Case 1 (manual value): preserves manually typed/edited email and pre-existing manual values with Overwrite off', async () => {
+    // 1a. Exact Issue 2 repro: fill -> manual edit to edited@example.invalid -> re-fill without Overwrite
+    const tab = await openFormTab(browser, `${server.baseUrl}/gh-no-parser`);
+    try {
+      const run1 = await runPopupOnTab(browser, tab.tabId, {
+        selectCvValue: '__skip__',
+        overwrite: false,
+        correctParsedCoreFields: true
+      });
+      await run1.closePopup();
+
+      let values = await browser.cdp.evaluate(
+        tab.formSession,
+        `({
+          firstName: document.getElementById('first_name').value,
+          lastName: document.getElementById('last_name').value,
+          email: document.getElementById('email').value
+        })`
+      );
+      assert.equal(values.firstName, 'Alex');
+      assert.equal(values.lastName, 'Garcia Lopez');
+      assert.equal(values.email, 'alex.garcia@example.com');
+
+      await typeManualInput(browser, tab.formSession, '#email', 'edited@example.invalid');
+
+      const run2 = await runPopupOnTab(browser, tab.tabId, {
+        selectCvValue: '__skip__',
+        overwrite: false,
+        correctParsedCoreFields: true
+      });
+      try {
+        values = await browser.cdp.evaluate(
+          tab.formSession,
+          `({
+            email: document.getElementById('email').value,
+            firstName: document.getElementById('first_name').value
+          })`
+        );
+        assert.equal(values.email, 'edited@example.invalid');
+        assert.equal(values.firstName, 'Alex');
+        assert.doesNotMatch(run2.popupResult.text, /Corregidos:/);
+        assert.match(run2.popupResult.text, /Omitidos:\s*[1-9]\d*/);
+      } finally {
+        await run2.closePopup();
+      }
+    } finally {
+      await tab.close();
+    }
+
+    // 1b. Pre-existing manual value in Spanish form (unknown origin before extension runs)
+    const esTab = await openFormTab(browser, `${server.baseUrl}/es-lever-no-parser`);
+    try {
+      await typeManualInput(browser, esTab.formSession, '#correo', 'manual.es@example.invalid');
+      await typeManualInput(browser, esTab.formSession, '#apellidos', 'Apellido Manual');
+
+      const runEs = await runPopupOnTab(browser, esTab.tabId, {
+        selectCvValue: '__skip__',
+        overwrite: false,
+        correctParsedCoreFields: true
+      });
+      try {
+        const esValues = await browser.cdp.evaluate(
+          esTab.formSession,
+          `({
+            nombre: document.getElementById('nombre').value,
+            apellidos: document.getElementById('apellidos').value,
+            correo: document.getElementById('correo').value
+          })`
+        );
+        assert.equal(esValues.nombre, 'Alex');
+        assert.equal(esValues.apellidos, 'Apellido Manual');
+        assert.equal(esValues.correo, 'manual.es@example.invalid');
+        assert.doesNotMatch(runEs.popupResult.text, /Corregidos:/);
+      } finally {
+        await runEs.closePopup();
+      }
+    } finally {
+      await esTab.close();
+    }
+  });
+
+  await t.test('Case 2 (parser-identified value): corrects core fields populated by ATS parser even with Overwrite off', async () => {
+    const run = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/gh-with-parser`, {
+      selectCvValue: '__stored__',
+      overwrite: false,
+      correctParsedCoreFields: true
+    });
+    try {
+      const state = await browser.cdp.evaluate(
+        run.formSession,
+        `({
+          parserRuns: window.__parserRuns,
+          firstName: document.getElementById('first_name').value,
+          lastName: document.getElementById('last_name').value,
+          email: document.getElementById('email').value,
+          phone: document.getElementById('phone').value,
+          linkedin: document.getElementById('linkedin').value
+        })`
+      );
+      assert.equal(state.parserRuns, 1);
+      assert.equal(state.firstName, 'Alex');
+      assert.equal(state.lastName, 'Garcia Lopez');
+      assert.equal(state.email, 'alex.garcia@example.com');
+      assert.equal(state.phone, '+34 600 123 456');
+      assert.equal(state.linkedin, 'https://www.linkedin.com/in/alex-garcia-example');
+
+      assert.equal(run.popupResult.cvStatus, 'uploaded');
+      assert.match(run.popupResult.text, /Corregidos:\s*4/);
+    } finally {
+      await run.cleanup();
+    }
+  });
+
+  await t.test('Case 3 (manually edited after parser): preserves field edited after parser while correcting untouched parser fields', async () => {
+    const tab = await openFormTab(browser, `${server.baseUrl}/gh-with-parser`);
+    try {
+      // Run 1: upload CV and let ATS parser populate fields, with post-ATS correction disabled
+      const run1 = await runPopupOnTab(browser, tab.tabId, {
+        selectCvValue: '__stored__',
+        overwrite: false,
+        correctParsedCoreFields: false
+      });
+      await run1.closePopup();
+
+      let state = await browser.cdp.evaluate(
+        tab.formSession,
+        `({
+          parserRuns: window.__parserRuns,
+          lastName: document.getElementById('last_name').value,
+          email: document.getElementById('email').value,
+          phone: document.getElementById('phone').value,
+          linkedin: document.getElementById('linkedin').value
+        })`
+      );
+      assert.equal(state.parserRuns, 1);
+      assert.equal(state.lastName, 'Garcia');
+      assert.equal(state.email, 'parsed.wrong@example.invalid');
+
+      // User manually edits email after the ATS parser populated it; leaves lastName/phone/linkedin untouched
+      await typeManualInput(browser, tab.formSession, '#email', 'edited@example.invalid');
+
+      // Run 2: enable ATS correction with Overwrite still disabled
+      const run2 = await runPopupOnTab(browser, tab.tabId, {
+        selectCvValue: '__stored__',
+        overwrite: false,
+        correctParsedCoreFields: true
+      });
+      try {
+        state = await browser.cdp.evaluate(
+          tab.formSession,
+          `({
+            email: document.getElementById('email').value,
+            lastName: document.getElementById('last_name').value,
+            phone: document.getElementById('phone').value,
+            linkedin: document.getElementById('linkedin').value
+          })`
+        );
+        // Email was manually edited after the parser -> MUST be preserved
+        assert.equal(state.email, 'edited@example.invalid');
+        // Untouched parser-origin fields -> corrected
+        assert.equal(state.lastName, 'Garcia Lopez');
+        assert.equal(state.phone, '+34 600 123 456');
+        assert.equal(state.linkedin, 'https://www.linkedin.com/in/alex-garcia-example');
+        assert.match(run2.popupResult.text, /Corregidos:\s*3/);
+      } finally {
+        await run2.closePopup();
+      }
+
+      // User now also manually edits lastName after Run 2 corrected it, and runs Run 3
+      await typeManualInput(browser, tab.formSession, '#last_name', 'Apellido Editado');
+      const run3 = await runPopupOnTab(browser, tab.tabId, {
+        selectCvValue: '__stored__',
+        overwrite: false,
+        correctParsedCoreFields: true
+      });
+      try {
+        state = await browser.cdp.evaluate(
+          tab.formSession,
+          `({
+            email: document.getElementById('email').value,
+            lastName: document.getElementById('last_name').value
+          })`
+        );
+        assert.equal(state.email, 'edited@example.invalid');
+        assert.equal(state.lastName, 'Apellido Editado');
+        assert.doesNotMatch(run3.popupResult.text, /Corregidos:/);
+      } finally {
+        await run3.closePopup();
+      }
+    } finally {
+      await tab.close();
     }
   });
 });

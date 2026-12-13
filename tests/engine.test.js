@@ -2063,31 +2063,64 @@ test('Bilingual resume file input classification, ATS parsing indicators, and po
   assert.equal(engine.isAtsParsingText('Submit application'), false);
   assert.equal(engine.isAtsParsingText('Enviar candidatura'), false);
 
-  // 4. Smart post-ATS core field correction
+  // 4. Smart post-ATS core field correction (requires identified ATS parser provenance)
   const corrOpts = { correctParsedCoreFields: true };
   assert.equal(
-    engine.shouldCorrectParsedValue('lastName', 'Garcia', { value: 'Garcia Lopez' }, corrOpts),
+    engine.shouldCorrectParsedValue('lastName', 'Garcia', { value: 'Garcia Lopez' }, corrOpts, { fromAtsParser: true, parsedValue: 'Garcia' }),
     true
   );
   assert.equal(
-    engine.shouldCorrectParsedValue('lastName', 'García López', { value: 'Garcia Lopez' }, corrOpts),
+    engine.shouldCorrectParsedValue('lastName', 'García López', { value: 'Garcia Lopez' }, corrOpts, { fromAtsParser: true, parsedValue: 'García López' }),
     false
   );
   assert.equal(
-    engine.shouldCorrectParsedValue('phone', '600123456', { value: '+34 600 123 456' }, corrOpts),
+    engine.shouldCorrectParsedValue('phone', '600123456', { value: '+34 600 123 456' }, corrOpts, { fromAtsParser: true, parsedValue: '600123456' }),
     true
   );
   assert.equal(
-    engine.shouldCorrectParsedValue('linkedin', 'linkedin.com/in/alex', { value: 'https://linkedin.com/in/alex' }, corrOpts),
+    engine.shouldCorrectParsedValue('linkedin', 'linkedin.com/in/alex', { value: 'https://linkedin.com/in/alex' }, corrOpts, { fromAtsParser: true, parsedValue: 'linkedin.com/in/alex' }),
     true
+  );
+  assert.equal(
+    engine.shouldCorrectParsedValue('email', 'parsed.wrong@example.invalid', { value: 'alicia@example.invalid' }, corrOpts, { fromAtsParser: true, parsedValue: 'parsed.wrong@example.invalid' }),
+    true
+  );
+  assert.equal(
+    engine.shouldCorrectParsedValue('firstSurname', 'Garca', { value: 'Garcia' }, corrOpts, { fromAtsParser: true, parsedValue: 'Garca' }),
+    true
+  );
+  assert.equal(
+    engine.shouldCorrectParsedValue('city', 'Madri', { value: 'Madrid' }, corrOpts, { fromAtsParser: true, parsedValue: 'Madri' }),
+    true
+  );
+  // Negative guards: unknown, manual, extension-filled, user-touched, or edited-after-parser values must NOT be corrected
+  assert.equal(
+    engine.shouldCorrectParsedValue('email', 'edited@example.invalid', { value: 'alicia@example.invalid' }, corrOpts),
+    false
+  );
+  assert.equal(
+    engine.shouldCorrectParsedValue('email', 'edited@example.invalid', { value: 'alicia@example.invalid' }, corrOpts, { fromAtsParser: false, origin: 'user', userTouched: true }),
+    false
+  );
+  assert.equal(
+    engine.shouldCorrectParsedValue('email', 'edited@example.invalid', { value: 'alicia@example.invalid' }, corrOpts, { fromAtsParser: false, origin: 'extension' }),
+    false
+  );
+  assert.equal(
+    engine.shouldCorrectParsedValue('email', 'edited@example.invalid', { value: 'alicia@example.invalid' }, corrOpts, { fromAtsParser: true, parsedValue: 'parsed.wrong@example.invalid' }),
+    false
+  );
+  assert.equal(
+    engine.shouldCorrectParsedValue('lastName', 'Edited Surname', { value: 'Garcia Lopez' }, corrOpts, { fromAtsParser: true, parsedValue: 'Garcia', userTouched: true }),
+    false
   );
   // Non-core fields (e.g. currentCompany / customRule) must NOT be overwritten by post-ATS correction
   assert.equal(
-    engine.shouldCorrectParsedValue('currentCompany', 'Parsed Corp', { value: 'Acme Analytics' }, corrOpts),
+    engine.shouldCorrectParsedValue('currentCompany', 'Parsed Corp', { value: 'Acme Analytics' }, corrOpts, { fromAtsParser: true, parsedValue: 'Parsed Corp' }),
     false
   );
   assert.equal(
-    engine.shouldCorrectParsedValue('lastName', 'Garcia', { value: 'Garcia Lopez' }, { correctParsedCoreFields: false }),
+    engine.shouldCorrectParsedValue('lastName', 'Garcia', { value: 'Garcia Lopez' }, { correctParsedCoreFields: false }, { fromAtsParser: true, parsedValue: 'Garcia' }),
     false
   );
 

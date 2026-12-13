@@ -2884,11 +2884,15 @@
     return normalizeText(raw);
   }
 
-  function shouldCorrectParsedValue(fieldKind, currentVal, resolved, opts) {
+  function shouldCorrectParsedValue(fieldKind, currentVal, resolved, opts, provenance) {
     if (!opts || !opts.correctParsedCoreFields) return false;
     if (!fieldKind || !CORE_CORRECTION_KINDS.has(fieldKind)) return false;
+    if (!provenance || provenance.fromAtsParser !== true || provenance.userTouched) return false;
     const curr = String(currentVal || '').trim();
     if (!curr) return false;
+    if (provenance.parsedValue !== undefined && String(provenance.parsedValue).trim() !== curr) {
+      return false;
+    }
     if (!resolved || !resolved.value) return false;
     const expected = String(resolved.value).trim();
     if (!expected) return false;
