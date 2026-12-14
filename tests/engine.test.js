@@ -3579,3 +3579,100 @@ test('Compound and conditional country/nationality/location prompts leave unreso
     assert.equal(engine.resolveFieldValue(kind, spainOnlyProfile, field).value, expectedValue);
   }
 });
+
+test('HiBob/Uppy mixed document+image accept, plural Other documents guard, custom upload controls, and EU permit isolation (EN/ES)', () => {
+  // 1. Mixed document + image accept (HiBob Uppy client/types list) classifies as resume when sole document input
+  assert.equal(
+    engine.classifyFileInput(
+      {
+        name: 'files[]',
+        accept: '.doc,.dot,.pdf,.docx,.jpeg,.jpg,.png,.gif,.mp3,.mp4',
+        nearbyText: 'Drop files here or browse files'
+      },
+      1
+    ),
+    'resume'
+  );
+  assert.equal(
+    engine.isMediaOnlyFileAccept('.doc,.dot,.pdf,.docx,.jpeg,.jpg,.png,.gif'),
+    false
+  );
+  assert.equal(engine.isMediaOnlyFileAccept('image/*'), true);
+  assert.equal(engine.isMediaOnlyFileAccept('video/*'), true);
+  assert.equal(engine.isMediaOnlyFileAccept('image/png,image/jpeg'), true);
+
+  // 2. Plural "Other documents" / "Otros documentos" must NEVER classify as resume even when totalFileInputs === 1
+  for (const negMeta of [
+    { label: 'Other documents', accept: '.pdf,.docx' },
+    { label: 'Additional documents', accept: '.pdf' },
+    { label: 'Supporting documents', accept: '.pdf' },
+    { label: 'Otros documentos', accept: '.pdf,.docx' },
+    { label: 'Documentos adicionales', accept: '.pdf' },
+    { label: 'Documentación adicional', accept: '.pdf' },
+    { label: 'Otros archivos', accept: '.pdf' }
+  ]) {
+    assert.equal(engine.classifyFileInput(negMeta, 1), 'ignore', `Expected ignore for ${negMeta.label}`);
+    assert.equal(engine.classifyFileInput(negMeta, 2), 'ignore', `Expected ignore for ${negMeta.label}`);
+  }
+
+  // 3. Custom upload trigger classification (EN & ES): detects Resume/CV controls and ignores Other documents / generic buttons
+  assert.equal(
+    engine.classifyUploadControl({ label: 'Resume', nearbyText: 'Resume Upload your resume' }),
+    'resume'
+  );
+  assert.equal(
+    engine.classifyUploadControl({ label: 'Currículum', nearbyText: 'Currículum Sube tu CV' }),
+    'resume'
+  );
+  assert.equal(
+    engine.classifyUploadControl({ label: 'Hoja de vida', nearbyText: 'Adjuntar hoja de vida' }),
+    'resume'
+  );
+  assert.equal(
+    engine.classifyUploadControl({ label: 'Other documents', nearbyText: 'Other documents' }),
+    'ignore'
+  );
+  assert.equal(
+    engine.classifyUploadControl({ label: 'Otros documentos', nearbyText: 'Otros documentos' }),
+    'ignore'
+  );
+  assert.equal(
+    engine.classifyUploadControl({ label: 'Cover Letter', nearbyText: 'Cover Letter' }),
+    'cover_letter'
+  );
+  assert.equal(
+    engine.classifyUploadControl({ label: 'Carta de presentación', nearbyText: 'Carta de presentación' }),
+    'cover_letter'
+  );
+  assert.equal(
+    engine.classifyUploadControl({ label: 'Certifications', nearbyText: 'Certifications Add file' }),
+    'ignore'
+  );
+
+  // 4. Country-scoped EU citizenship / work permit questions in Portugal (EN/ES) stay unanswered
+  const profile = normalizeProfile({
+    personal: { firstName: 'Alex', firstSurname: 'Garcia', email: 'alex@example.com' },
+    location: { countryEn: 'Spain', countryEs: 'Espana', nationalityEn: 'Spanish', nationalityEs: 'Espanola' },
+    workAuth: { authorizedToWork: 'yes', requireSponsorship: 'no' }
+  });
+  for (const qLabel of [
+    'Are you an EU citizen or have a work permit to work in Portugal?',
+    '¿Eres ciudadano de la UE o tienes permiso de trabajo para trabajar en Portugal?'
+  ]) {
+    const field = {
+      tagName: 'input',
+      type: 'radio',
+      label: qLabel,
+      groupLabel: qLabel,
+      options: [
+        { value: 'yes', text: 'Yes' },
+        { value: 'no', text: 'No' }
+      ]
+    };
+    const kinds = engine.resolveFormClassifications([field], profile);
+    const ctx = engine.analyzeFormWorkAuthContext([field], kinds);
+    const resolved = engine.resolveFieldValue(kinds[0], profile, field, { workAuthContext: ctx });
+    assert.equal(resolved.value, '');
+    assert.deepEqual(resolved.optionCandidates, []);
+  }
+});

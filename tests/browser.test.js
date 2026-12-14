@@ -2424,3 +2424,276 @@ test('Browser regression: compound country+timezone and conditional EU citizensh
     await esRun.cleanup();
   }
 });
+
+test('Browser regression: HiBob Resume > Add file / Uppy modal detection (without Other documents collision) and CSS .label.required radiogroup in pendingRequired (EN/ES)', async (t) => {
+  const buildHibobHtml = ({ lang, modalMode }) => {
+    const isEs = lang === 'es';
+    const L = isEs
+      ? {
+          first: 'Nombre',
+          last: 'Apellidos',
+          email: 'Correo electrónico',
+          phone: 'Teléfono',
+          date: 'Fecha de incorporación',
+          resume: 'Currículum',
+          resumeSub: 'Sube tu currículum',
+          otherDocs: 'Otros documentos',
+          addFile: 'Añadir archivo',
+          question: '¿Eres ciudadano de la UE o tienes permiso de trabajo para trabajar en Portugal?',
+          yes: 'Sí',
+          no: 'No',
+          consent: 'Al marcar esta casilla, acepto el tratamiento de mis datos personales según las políticas de privacidad anteriores.'
+        }
+      : {
+          first: 'First name',
+          last: 'Last name',
+          email: 'Email',
+          phone: 'Phone',
+          date: 'Date available',
+          resume: 'Resume',
+          resumeSub: 'Upload your resume',
+          otherDocs: 'Other documents',
+          addFile: 'Add file',
+          question: 'Are you an EU citizen or have a work permit to work in Portugal?',
+          yes: 'Yes',
+          no: 'No',
+          consent: 'By checking this box, I agree to the handling of my personal data as detailed in the privacy policies outlined above.'
+        };
+
+    const initialDialogHtml = modalMode === 'preopened'
+      ? `<div class="cdk-overlay-container">
+          <div role="dialog" class="bmu-dialog">
+            <div class="uppy-Root">
+              <div class="uppy-Dashboard">
+                <div class="uppy-Dashboard-AddFiles">
+                  <input id="uppy-files" class="uppy-Dashboard-input" hidden aria-hidden="true" tabindex="-1" type="file" name="files[]" accept=".doc,.dot,.pdf,.docx,.jpeg,.jpg,.png,.gif">
+                  <input id="uppy-camera" class="uppy-Dashboard-input" hidden aria-hidden="true" tabindex="-1" type="file" name="camera-photo" accept="image/*">
+                  <div>Drop files here, browse files</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>`
+      : '';
+
+    const scriptHtml = modalMode === 'dynamic'
+      ? `<script>
+          window.__clickedButtons = [];
+          document.getElementById('btn-resume-add').addEventListener('click', () => {
+            window.__clickedButtons.push('resume');
+            const overlay = document.createElement('div');
+            overlay.className = 'cdk-overlay-container';
+            overlay.innerHTML = \`
+              <div role="dialog" class="bmu-dialog">
+                <div class="uppy-Root">
+                  <div class="uppy-Dashboard">
+                    <div class="uppy-Dashboard-AddFiles">
+                      <input id="uppy-files" class="uppy-Dashboard-input" hidden aria-hidden="true" tabindex="-1" type="file" name="files[]" accept=".doc,.dot,.pdf,.docx,.jpeg,.jpg,.png,.gif">
+                      <input id="uppy-camera" class="uppy-Dashboard-input" hidden aria-hidden="true" tabindex="-1" type="file" name="camera-photo" accept="image/*">
+                      <div>Drop files here, browse files</div>
+                    </div>
+                  </div>
+                </div>
+              </div>\`;
+            document.body.appendChild(overlay);
+          });
+          document.getElementById('btn-other-add').addEventListener('click', () => {
+            window.__clickedButtons.push('other');
+          });
+        </script>`
+      : `<script>
+          window.__clickedButtons = [];
+          document.getElementById('btn-resume-add').addEventListener('click', () => {
+            window.__clickedButtons.push('resume');
+          });
+          document.getElementById('btn-other-add').addEventListener('click', () => {
+            window.__clickedButtons.push('other');
+          });
+        </script>`;
+
+    return `<!DOCTYPE html>
+<html lang="${lang}">
+<head>
+  <meta charset="utf-8">
+  <title>HiBob Careers Fixture (${lang} - ${modalMode})</title>
+  <style>
+    .label.required::after { content: " *"; color: #e52c51; }
+    .brd-input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="form-element /candidate/firstName">
+      <label for="/candidate/firstName">${L.first}</label>
+      <input type="text" required id="/candidate/firstName" name="/candidate/firstName">
+    </div>
+    <div class="form-element /candidate/lastName">
+      <label for="/candidate/lastName">${L.last}</label>
+      <input type="text" required id="/candidate/lastName" name="/candidate/lastName">
+    </div>
+    <div class="form-element /candidate/email">
+      <label for="/candidate/email">${L.email}</label>
+      <input type="text" required id="/candidate/email" name="/candidate/email">
+    </div>
+    <div class="form-element /candidate/phone">
+      <label for="/candidate/phone">${L.phone}</label>
+      <input type="text" id="/candidate/phone" name="/candidate/phone">
+    </div>
+    <div class="form-element /application/dateAvailable">
+      <b-datepicker class="required has-label" required>
+        <label for="/application/dateAvailable">${L.date}</label>
+        <input type="text" required id="/application/dateAvailable" name="/application/dateAvailable" placeholder="mm/dd/yyyy">
+      </b-datepicker>
+    </div>
+    <div id="resume-element" class="form-element /document/72217904">
+      <careers-ui-upload-document-control>
+        <div class="mrg-b-16 label">${L.resume}</div>
+        <div class="clr-grey-600 mrg-b-16">${L.resumeSub}</div>
+        <b-button><button id="btn-resume-add" type="button" class="secondary medium">${L.addFile}</button></b-button>
+      </careers-ui-upload-document-control>
+    </div>
+    <div id="other-element" class="form-element /document/72217905">
+      <careers-ui-upload-document-control>
+        <div class="mrg-b-16 label">${L.otherDocs}</div>
+        <b-button><button id="btn-other-add" type="button" class="secondary medium">${L.addFile}</button></b-button>
+      </careers-ui-upload-document-control>
+    </div>
+    <div class="form-element /question/72217910">
+      <careers-ui-yes-no-question-control>
+        <div class="mrg-b-16 label required">${L.question}</div>
+        <b-radio-button>
+          <div role="radiogroup" id="bfe-xj6h-13">
+            <div>
+              <input type="radio" class="brd-input" value="72217908" id="bfe-xj6h-13-72217908" name="bfe-xj6h-13">
+              <label for="bfe-xj6h-13-72217908"><span>${L.yes}</span></label>
+            </div>
+            <div>
+              <input type="radio" class="brd-input" value="72217909" id="bfe-xj6h-13-72217909" name="bfe-xj6h-13">
+              <label for="bfe-xj6h-13-72217909"><span>${L.no}</span></label>
+            </div>
+          </div>
+        </b-radio-button>
+      </careers-ui-yes-no-question-control>
+    </div>
+    <div class="form-element initialConsent">
+      <b-checkbox data-testid="initial-consent-checkbox">
+        <input type="checkbox" id="initialConsent" name="initialConsent">
+        <label for="initialConsent">${L.consent}</label>
+      </b-checkbox>
+    </div>
+  </main>
+  ${initialDialogHtml}
+  ${scriptHtml}
+</body>
+</html>`;
+  };
+
+  const server = await createFixtureServer({
+    '/hibob-en-dynamic': buildHibobHtml({ lang: 'en', modalMode: 'dynamic' }),
+    '/hibob-en-preopened': buildHibobHtml({ lang: 'en', modalMode: 'preopened' }),
+    '/hibob-en-manual': buildHibobHtml({ lang: 'en', modalMode: 'manual' }),
+    '/hibob-es-manual': buildHibobHtml({ lang: 'es', modalMode: 'manual' })
+  });
+
+  const browser = await launchExtensionBrowser();
+  t.after(async () => {
+    await browser.close();
+    await server.close();
+  });
+  await seedStorage(browser);
+
+  // 1. Dynamic modal: clicks ONLY Resume > Add file, opens Uppy modal, attaches PDF to files[] (ignoring camera-photo & Other documents)
+  const dynRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/hibob-en-dynamic`);
+  try {
+    const s = await browser.cdp.evaluate(
+      dynRun.formSession,
+      `({
+        first: document.getElementById('/candidate/firstName').value,
+        last: document.getElementById('/candidate/lastName').value,
+        email: document.getElementById('/candidate/email').value,
+        phone: document.getElementById('/candidate/phone').value,
+        date: document.getElementById('/application/dateAvailable').value,
+        yes: document.getElementById('bfe-xj6h-13-72217908').checked,
+        no: document.getElementById('bfe-xj6h-13-72217909').checked,
+        rgMark: document.getElementById('bfe-xj6h-13').getAttribute('data-job-autofill-mark') || '',
+        consent: document.getElementById('initialConsent').checked,
+        clicked: window.__clickedButtons,
+        uppyFiles: document.getElementById('uppy-files') ? Array.from(document.getElementById('uppy-files').files).map(f => f.name) : [],
+        uppyCamFiles: document.getElementById('uppy-camera') ? document.getElementById('uppy-camera').files.length : -1
+      })`
+    );
+    assert.equal(s.first, 'Alex');
+    assert.equal(s.last, 'Garcia Lopez');
+    assert.equal(s.email, 'alex.garcia@example.com');
+    assert.equal(s.phone, '+34 600 123 456');
+    assert.equal(s.date, '');
+    assert.equal(s.yes, false);
+    assert.equal(s.no, false);
+    assert.equal(s.rgMark, 'pending');
+    assert.equal(s.consent, false);
+    assert.deepEqual(s.clicked, ['resume']);
+    assert.deepEqual(s.uppyFiles, ['alex_garcia_cv.pdf']);
+    assert.equal(s.uppyCamFiles, 0);
+    assert.equal(dynRun.popupResult.cvStatus, 'uploaded');
+    assert.ok(dynRun.popupResult.pendingRequiredItems.some((txt) => /Date available/i.test(txt)));
+    assert.ok(dynRun.popupResult.pendingRequiredItems.some((txt) => /EU citizen.*Portugal/i.test(txt)));
+    assert.ok(dynRun.popupResult.pendingReviewItems.some((txt) => /personal data/i.test(txt)));
+  } finally {
+    await dynRun.cleanup();
+  }
+
+  // 2. Preopened Uppy modal (after user already clicked Resume > Add file): attaches PDF to files[]
+  const preRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/hibob-en-preopened`);
+  try {
+    const s = await browser.cdp.evaluate(
+      preRun.formSession,
+      `({
+        uppyFiles: Array.from(document.getElementById('uppy-files').files).map(f => f.name),
+        uppyCamFiles: document.getElementById('uppy-camera').files.length,
+        clicked: window.__clickedButtons
+      })`
+    );
+    assert.deepEqual(s.uppyFiles, ['alex_garcia_cv.pdf']);
+    assert.equal(s.uppyCamFiles, 0);
+    assert.deepEqual(s.clicked, []);
+    assert.equal(preRun.popupResult.cvStatus, 'uploaded');
+    assert.ok(preRun.popupResult.pendingRequiredItems.some((txt) => /EU citizen.*Portugal/i.test(txt)));
+  } finally {
+    await preRun.cleanup();
+  }
+
+  // 3. Static/manual fallback (EN & ES): highlights ONLY Resume control (never Other documents), guides user where to attach, and lists both required fields
+  for (const [slug, rxControl, rxBtn, rxDate, rxQuestion] of [
+    ['hibob-en-manual', /Resume/i, /Add file/i, /Date available/i, /EU citizen.*Portugal/i],
+    ['hibob-es-manual', /Curr[ií]culum/i, /A[ñn]adir archivo/i, /Fecha de incorporaci[óo]n/i, /permiso de trabajo.*Portugal/i]
+  ]) {
+    const manRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/${slug}`);
+    try {
+      const s = await browser.cdp.evaluate(
+        manRun.formSession,
+        `({
+          resumeMark: document.getElementById('resume-element').getAttribute('data-job-autofill-mark') || '',
+          otherMark: document.getElementById('other-element').getAttribute('data-job-autofill-mark') || '',
+          clicked: window.__clickedButtons,
+          rgMark: document.getElementById('bfe-xj6h-13').getAttribute('data-job-autofill-mark') || '',
+          yes: document.getElementById('bfe-xj6h-13-72217908').checked,
+          no: document.getElementById('bfe-xj6h-13-72217909').checked
+        })`
+      );
+      assert.equal(s.resumeMark, 'pending');
+      assert.equal(s.otherMark, '');
+      assert.deepEqual(s.clicked, ['resume']);
+      assert.equal(s.rgMark, 'pending');
+      assert.equal(s.yes, false);
+      assert.equal(s.no, false);
+      assert.equal(manRun.popupResult.cvStatus, 'failed');
+      assert.match(manRun.popupResult.cvStatusText, rxControl);
+      assert.match(manRun.popupResult.cvStatusText, rxBtn);
+      assert.match(manRun.popupResult.cvStatusText, /manualmente/i);
+      assert.ok(manRun.popupResult.pendingRequiredItems.some((txt) => rxDate.test(txt)));
+      assert.ok(manRun.popupResult.pendingRequiredItems.some((txt) => rxQuestion.test(txt)));
+    } finally {
+      await manRun.cleanup();
+    }
+  }
+});

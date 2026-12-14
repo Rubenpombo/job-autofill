@@ -173,7 +173,11 @@
       missing_payload: 'No se pudo cargar el archivo de CV configurado.'
     };
     let detail = reasonMap[info.reason] || 'Error al adjuntar el CV.';
-    if (info.error && !reasonMap[info.reason]) {
+    if (info.reason === 'manual_upload_control') {
+      const controlName = info.controlLabel ? escapeHtml(info.controlLabel) : 'Resume / CV';
+      const btnName = info.buttonLabel ? ` &gt; ${escapeHtml(info.buttonLabel)}` : '';
+      detail = `Este formulario usa un boton personalizado (${controlName}${btnName}). Adjuntalo manualmente en el control marcado.`;
+    } else if (info.error && !reasonMap[info.reason]) {
       detail = `Error al adjuntar el CV: ${escapeHtml(info.error)}`;
     }
     const fname = info.filename ? ` (${escapeHtml(info.filename)})` : '';

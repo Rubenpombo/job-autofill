@@ -9,6 +9,7 @@
   window.__jobAutofillLoaded = true;
 
   const MARK_ATTR = 'data-job-autofill-mark';
+  const CV_MARK_ATTR = 'data-job-autofill-cv-mark';
   const TOAST_ID = 'job-autofill-toast-root';
   const FIELD_PROVENANCE = new WeakMap();
   const atsCaptureState = {
@@ -1379,10 +1380,13 @@
     return el;
   }
 
-  function markElement(el, status) {
+  function markElement(el, status, isCvMark) {
     const target = getMarkTarget(el);
     if (!target) return;
     target.setAttribute(MARK_ATTR, status);
+    if (isCvMark) {
+      target.setAttribute(CV_MARK_ATTR, '1');
+    }
     if (status === 'filled') {
       target.style.outline = '2px solid #16a34a';
       target.style.outlineOffset = '1px';
@@ -1395,9 +1399,11 @@
     }
   }
 
-  function clearMarks() {
+  function clearMarks(preserveCvMarks) {
     querySelectorAllDeep(document, `[${MARK_ATTR}]`).forEach((el) => {
+      if (preserveCvMarks && el.getAttribute(CV_MARK_ATTR) === '1') return;
       el.removeAttribute(MARK_ATTR);
+      el.removeAttribute(CV_MARK_ATTR);
       el.style.outline = '';
       el.style.outlineOffset = '';
     });
@@ -1438,7 +1444,12 @@
     if (summary.uploadedCv) {
       parts.push(`CV: ${summary.uploadedCv}`);
     } else if (summary.cvUpload && summary.cvUpload.status === 'failed') {
-      parts.push('CV: no se pudo adjuntar');
+      if (summary.cvUpload.reason === 'manual_upload_control') {
+        const target = [summary.cvUpload.controlLabel, summary.cvUpload.buttonLabel].filter(Boolean).join(' > ') || 'CV/Resume';
+        parts.push(`CV: adjuntar manualmente en ${target}`);
+      } else {
+        parts.push('CV: no se pudo adjuntar');
+      }
     } else if (summary.cvUpload && summary.cvUpload.status === 'already_filled') {
       parts.push('CV: ya adjunto');
     }
@@ -1500,6 +1511,85 @@
   }
 
   const REQUIRED_ASTERISK_RX = /[*\u2731\uFE61\uFF0A]/;
+  const REQUIRED_CLASS_TOKEN_RX =
+    /^(?:is[-_]?|field[-_]?|form[-_]?)?(?:required|mandatory|obligatorio|obligatoria)(?:[-_]?(?:field|mark|indicator|star|asterisk))?$/i;
+
+  function hasRequiredClass(el) {
+    if (!el || !el.classList || el.classList.length === 0) return false;
+    for (const cls of el.classList) {
+      if (REQUIRED_CLASS_TOKEN_RX.test(cls)) return true;
+    }
+    return false;
+  }
+
+  function hasRequiredPseudoAsterisk(el) {
+    if (!el || el.nodeType !== 1 || typeof window.getComputedStyle !== 'function') return false;
+    for (const pseudo of ['::after', '::before']) {
+      try {
+        const content = window.getComputedStyle(el, pseudo).content;
+        if (!content || content === 'none' || content === 'normal') continue;
+        const unquoted = content.replace(/^['"]|['"]$/g, '').trim();
+        if (unquoted.length > 0 && unquoted.length <= 6 && REQUIRED_ASTERISK_RX.test(unquoted)) {
+          return true;
+        }
+      } catch (_err) {
+        // Ignore pseudo-element style read errors
+      }
+    }
+    return false;
+  }
+
+  function isOptionLabelNode(node, ownElements) {
+    if (!node || !Array.isArray(ownElements) || ownElements.length <= 1) return false;
+    const ownerLabel = node.tagName === 'LABEL' ? node : (node.closest ? node.closest('label') : null);
+    for (const opt of ownElements) {
+      if (!opt) continue;
+      if (node === opt || opt.contains(node)) return true;
+      if (ownerLabel) {
+        if (ownerLabel.contains(opt)) return true;
+        const forId = ownerLabel.getAttribute('for');
+        if (forId && opt.id && forId === opt.id) return true;
+      }
+    }
+    return false;
+  }
+
+  function hasRequiredWrapperIndicator(anchorEl, ownElements) {
+    if (!anchorEl) return false;
+    const own = Array.isArray(ownElements) && ownElements.length > 0 ? ownElements : [anchorEl];
+    let curr = anchorEl;
+    for (let depth = 0; depth < 6 && curr && curr !== document.body && curr !== document.documentElement; depth++) {
+      if (curr.tagName === 'FORM' || curr.tagName === 'SECTION') break;
+      if (containsOtherFormControls(curr, own)) break;
+      if (
+        (typeof curr.hasAttribute === 'function' && curr.hasAttribute('required')) ||
+        curr.getAttribute('aria-required') === 'true' ||
+        curr.getAttribute('data-required') === 'true' ||
+        hasRequiredClass(curr)
+      ) {
+        return true;
+      }
+      const promptNodes = curr.querySelectorAll(
+        '.application-label .required, legend .required, .question-title .required, ' +
+        '.label, label, legend, .question-title, .application-label, ' +
+        '[data-automation-id*="label"], [class*="label" i], [aria-required="true"], [data-required="true"]'
+      );
+      for (const node of promptNodes) {
+        if (!isElementVisible(node, true)) continue;
+        if (isOptionLabelNode(node, own)) continue;
+        if (
+          hasRequiredClass(node) ||
+          node.getAttribute('aria-required') === 'true' ||
+          node.getAttribute('data-required') === 'true' ||
+          hasRequiredPseudoAsterisk(node)
+        ) {
+          return true;
+        }
+      }
+      curr = curr.parentElement;
+    }
+    return false;
+  }
 
   function containsNonChoiceFormControls(container) {
     if (!container) return false;
@@ -1521,6 +1611,9 @@
     const lbl = extractLabelText(el);
     if (REQUIRED_ASTERISK_RX.test(lbl)) return true;
     if (meta && (REQUIRED_ASTERISK_RX.test(meta.label || '') || REQUIRED_ASTERISK_RX.test(meta.groupLabel || ''))) {
+      return true;
+    }
+    if (hasRequiredWrapperIndicator(el, [el])) {
       return true;
     }
     const container = el.closest(
@@ -1739,6 +1832,9 @@
     }
     const els = item.optionEls || item.radios || item.checkboxes || [];
     if (els.some((el) => Boolean(el.required || el.getAttribute('aria-required') === 'true'))) {
+      return true;
+    }
+    if (hasRequiredWrapperIndicator(item.containerEl || els[0], els)) {
       return true;
     }
     if (item.containerEl && !containsNonChoiceFormControls(item.containerEl)) {
@@ -2208,7 +2304,7 @@
       endAtsCapture();
     }
 
-    clearMarks();
+    clearMarks(Boolean(opts.preserveCvMarks));
     await expandRepeatableSectionsIfNeeded(profile, engine);
 
     // Collect candidate form elements (including open Shadow DOM and styled hidden radios/checkboxes)
@@ -2431,7 +2527,13 @@
           }
         }
         if (!alreadyChecked) {
-          const pendingEl = getChoiceProxyElement(item.el) || item.containerEl || item.el;
+          const groupContainer =
+            item.containerEl &&
+            isElementVisible(item.containerEl, true) &&
+            !containsOtherFormControls(item.containerEl, item.radios)
+              ? item.containerEl
+              : null;
+          const pendingEl = groupContainer || getChoiceProxyElement(item.el) || item.el;
           if (isRequiredChoiceGroup(item)) {
             markElement(pendingEl, 'pending');
             pendingRequired.push(formatPendingLabel(item.meta, 'Radio obligatorio'));
@@ -2752,7 +2854,193 @@
     };
   }
 
-  function uploadResumeFile(filePayload, options) {
+  const UPLOAD_TRIGGER_BTN_RX =
+    /\b(add file|add files|upload|upload file|attach|attach file|browse|browse files|choose file|select file|add resume|upload resume|attach resume|add cv|upload cv|attach cv|adjuntar|subir|cargar|anadir archivo|agregar archivo|seleccionar archivo|elegir archivo|adjuntar cv|subir cv|adjuntar curriculum|subir curriculum)\b/;
+  const UPLOAD_TRIGGER_NEGATIVE_RX =
+    /\b(submit|apply|next|continue|save|finish|send|delete|remove|cancel|back|clear|reset|close|enviar|aplicar|siguiente|continuar|guardar|eliminar|borrar|cancelar|cerrar|quitar|limpiar)\b/;
+
+  function isInActiveUploadModal(el) {
+    return Boolean(
+      el &&
+      typeof el.closest === 'function' &&
+      el.closest('[role="dialog"], [aria-modal="true"], .cdk-overlay-pane, .uppy-Dashboard, .uppy-Root, mat-dialog-container, b-media-uploader-dialog')
+    );
+  }
+
+  function findFileInputCandidates(engine) {
+    const fileInputs = querySelectorAllDeep(document, 'input[type="file"]').filter((el) => !el.disabled);
+    const resumeCandidates = [];
+    for (const input of fileInputs) {
+      const meta = buildFileInputMeta(input);
+      if (engine.classifyFileInput(meta, fileInputs.length) === 'resume') {
+        resumeCandidates.push(input);
+      }
+    }
+    if (resumeCandidates.length === 0 && fileInputs.length > 1) {
+      const docCapable = fileInputs.filter((input) => {
+        const meta = buildFileInputMeta(input);
+        if (typeof engine.isMediaOnlyFileAccept === 'function' && engine.isMediaOnlyFileAccept(meta.accept)) {
+          return false;
+        }
+        return engine.classifyFileInput(meta, 1) === 'resume';
+      });
+      const allOthersMediaOnly = fileInputs.every(
+        (input) =>
+          docCapable.includes(input) ||
+          (typeof engine.isMediaOnlyFileAccept === 'function' && engine.isMediaOnlyFileAccept(input.getAttribute('accept') || ''))
+      );
+      if (docCapable.length === 1 && (allOthersMediaOnly || isInActiveUploadModal(docCapable[0]))) {
+        return { fileInputs, resumeCandidates: docCapable };
+      }
+    }
+    return { fileInputs, resumeCandidates };
+  }
+
+  function isUploadTriggerButton(btn, engine) {
+    if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+    if (!isElementVisible(btn, true)) return false;
+    const raw = [
+      getCleanNodeText(btn, null),
+      btn.getAttribute('aria-label') || '',
+      btn.getAttribute('title') || ''
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const norm = engine.normalizeText(raw);
+    if (!norm || norm.length > 80) return false;
+    if (UPLOAD_TRIGGER_NEGATIVE_RX.test(norm)) return false;
+    return UPLOAD_TRIGGER_BTN_RX.test(norm);
+  }
+
+  function findCustomUploadWrapper(btn, engine) {
+    let best = btn.parentElement;
+    let curr = btn.parentElement;
+    for (let depth = 0; depth < 6 && curr && curr !== document.body && curr !== document.documentElement; depth++) {
+      if (curr.tagName === 'FORM' || curr.tagName === 'SECTION') break;
+      if (countFormControls(curr) > 0) break;
+      const btns = Array.from(curr.querySelectorAll('button, [role="button"], a[role="button"]')).filter((b) =>
+        isUploadTriggerButton(b, engine)
+      );
+      if (btns.length > 1) break;
+      best = curr;
+      curr = curr.parentElement;
+    }
+    return best || btn.parentElement;
+  }
+
+  function buildCustomUploadMeta(wrapper, triggerBtn) {
+    let label = '';
+    if (wrapper) {
+      const labelEl = wrapper.querySelector(
+        '.label, label, legend, .question-title, .application-label, [data-automation-id*="label"], h3, h4, h5'
+      );
+      if (labelEl && (!triggerBtn || !triggerBtn.contains(labelEl)) && !hasFormControls(labelEl)) {
+        label = getCleanNodeText(labelEl, triggerBtn || null);
+      }
+    }
+    const nearbyText = wrapper ? getCleanNodeText(wrapper, triggerBtn || null).slice(0, 260) : '';
+    const sectionCtx = extractSectionContext(triggerBtn || wrapper);
+    const sectionHeader = sectionCtx ? sectionCtx.sectionHeader : '';
+    const buttonText = triggerBtn ? getCleanNodeText(triggerBtn, null) : '';
+    return {
+      label: label || nearbyText,
+      ariaLabel: triggerBtn ? triggerBtn.getAttribute('aria-label') || '' : '',
+      name: triggerBtn ? triggerBtn.getAttribute('name') || '' : '',
+      id: (wrapper && wrapper.id) || (triggerBtn && triggerBtn.id) || '',
+      placeholder: '',
+      accept: '',
+      dataAutomationId: (wrapper && wrapper.getAttribute('data-automation-id')) || (triggerBtn && triggerBtn.getAttribute('data-automation-id')) || '',
+      dataTestId: (wrapper && wrapper.getAttribute('data-testid')) || (triggerBtn && triggerBtn.getAttribute('data-testid')) || '',
+      sectionHeader,
+      nearbyText: nearbyText || buttonText
+    };
+  }
+
+  function findCustomResumeUploadControl(engine) {
+    const classifyControl =
+      typeof engine.classifyUploadControl === 'function'
+        ? engine.classifyUploadControl
+        : (m) => engine.classifyFileInput(m, 2);
+
+    const buttons = querySelectorAllDeep(document, 'button, [role="button"], a[role="button"]').filter((b) =>
+      isUploadTriggerButton(b, engine)
+    );
+    for (const btn of buttons) {
+      if (isInActiveUploadModal(btn)) continue;
+      const wrapper = findCustomUploadWrapper(btn, engine);
+      const meta = buildCustomUploadMeta(wrapper, btn);
+      if (classifyControl(meta) === 'resume') {
+        return {
+          kind: 'trigger',
+          button: btn,
+          container: wrapper || btn,
+          label: meta.label || 'Resume',
+          buttonLabel: getCleanNodeText(btn, null) || btn.getAttribute('aria-label') || ''
+        };
+      }
+    }
+
+    // Also check if a custom upload control already shows an attached file (e.g. HiBob <b-file>)
+    const customContainers = querySelectorAllDeep(
+      document,
+      'careers-ui-upload-document-control, [class*="upload-document" i], [class*="file-upload" i]'
+    );
+    for (const container of customContainers) {
+      if (!isElementVisible(container, true)) continue;
+      const meta = buildCustomUploadMeta(container, null);
+      if (classifyControl(meta) !== 'resume') continue;
+      const bFile = container.querySelector('b-file, [filename], [data-filename]');
+      let existingName = bFile ? (bFile.getAttribute('filename') || bFile.getAttribute('data-filename') || getCleanNodeText(bFile, null)) : '';
+      if (!existingName) {
+        const match = getCleanNodeText(container, null).match(/[^\s/\\]+\.(?:pdf|docx?|rtf|odt)\b/i);
+        if (match) existingName = match[0];
+      }
+      if (existingName) {
+        return { kind: 'already_filled', container, existingName };
+      }
+    }
+
+    return null;
+  }
+
+  function assignFileToInput(targetInput, filePayload, options) {
+    const opts = Object.assign({ overwrite: false }, options || {});
+    if (targetInput.files && targetInput.files.length > 0 && !opts.overwrite) {
+      return {
+        uploaded: false,
+        alreadyHasFile: true,
+        reason: 'already_has_file',
+        existingName: targetInput.files[0].name
+      };
+    }
+
+    const bytes = decodeBase64ToBytes(filePayload.bytesBase64);
+    const file = new File([bytes], filePayload.filename, {
+      type: filePayload.mimeType || 'application/pdf',
+      lastModified: Date.now()
+    });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    targetInput.files = dt.files;
+    if (!targetInput.files || targetInput.files.length === 0) {
+      return { uploaded: false, reason: 'assign_failed' };
+    }
+    beginAtsCapture();
+    targetInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    targetInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    syncAtsCaptureState();
+
+    const visualTarget = isElementVisible(targetInput, true)
+      ? targetInput
+      : targetInput.closest('label, [class*="dropzone"], [class*="upload"], [data-automation-id], [role="dialog"]') || targetInput.parentElement;
+    if (visualTarget) {
+      markElement(visualTarget, 'filled', true);
+    }
+
+    return { uploaded: true, filename: filePayload.filename };
+  }
+
+  async function uploadResumeFile(filePayload, options) {
     try {
       const engine = globalThis.JobAutofillEngine;
       const opts = Object.assign({ overwrite: false }, options || {});
@@ -2760,20 +3048,44 @@
         return { uploaded: false, reason: 'missing_payload' };
       }
 
-      const fileInputs = querySelectorAllDeep(document, 'input[type="file"]').filter((el) => !el.disabled);
-      if (fileInputs.length === 0) {
-        return { uploaded: false, reason: 'no_file_input' };
-      }
+      let { fileInputs, resumeCandidates } = findFileInputCandidates(engine);
 
-      const resumeCandidates = [];
-      for (const input of fileInputs) {
-        const meta = buildFileInputMeta(input);
-        const kind = engine.classifyFileInput(meta, fileInputs.length);
-        if (kind === 'resume') {
-          resumeCandidates.push(input);
+      if (resumeCandidates.length === 0) {
+        const customControl = findCustomResumeUploadControl(engine);
+        if (customControl) {
+          if (customControl.kind === 'already_filled' && !opts.overwrite) {
+            return {
+              uploaded: false,
+              alreadyHasFile: true,
+              reason: 'already_has_file',
+              existingName: customControl.existingName
+            };
+          }
+          if (customControl.kind === 'trigger' && customControl.button) {
+            clickLikeUser(customControl.button);
+            for (let attempt = 0; attempt < 6; attempt++) {
+              await sleep(75);
+              const refreshed = findFileInputCandidates(engine);
+              fileInputs = refreshed.fileInputs;
+              resumeCandidates = refreshed.resumeCandidates;
+              if (resumeCandidates.length > 0) break;
+            }
+            if (resumeCandidates.length === 0) {
+              markElement(customControl.container || customControl.button, 'pending', true);
+              return {
+                uploaded: false,
+                reason: 'manual_upload_control',
+                controlLabel: customControl.label || 'Resume',
+                buttonLabel: customControl.buttonLabel || ''
+              };
+            }
+          }
         }
       }
 
+      if (fileInputs.length === 0) {
+        return { uploaded: false, reason: 'no_file_input' };
+      }
       if (resumeCandidates.length === 0) {
         return { uploaded: false, reason: 'no_resume_input' };
       }
@@ -2781,42 +3093,11 @@
       const targetInput =
         resumeCandidates.find((inp) => {
           const w = findFileInputWrapper(inp);
-          return !inp.closest('[hidden]') && (isElementVisible(inp, true) || (w && isElementVisible(w, true)));
+          const parentHidden = inp.parentElement && inp.parentElement.closest('[hidden]');
+          return !parentHidden && (isElementVisible(inp, true) || (w && isElementVisible(w, true)));
         }) || resumeCandidates[0];
 
-      if (targetInput.files && targetInput.files.length > 0 && !opts.overwrite) {
-        return {
-          uploaded: false,
-          alreadyHasFile: true,
-          reason: 'already_has_file',
-          existingName: targetInput.files[0].name
-        };
-      }
-
-      const bytes = decodeBase64ToBytes(filePayload.bytesBase64);
-      const file = new File([bytes], filePayload.filename, {
-        type: filePayload.mimeType || 'application/pdf',
-        lastModified: Date.now()
-      });
-      const dt = new DataTransfer();
-      dt.items.add(file);
-      targetInput.files = dt.files;
-      if (!targetInput.files || targetInput.files.length === 0) {
-        return { uploaded: false, reason: 'assign_failed' };
-      }
-      beginAtsCapture();
-      targetInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-      targetInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-      syncAtsCaptureState();
-
-      const visualTarget = isElementVisible(targetInput, true)
-        ? targetInput
-        : targetInput.closest('label, [class*="dropzone"], [class*="upload"], [data-automation-id]') || targetInput.parentElement;
-      if (visualTarget) {
-        markElement(visualTarget, 'filled');
-      }
-
-      return { uploaded: true, filename: filePayload.filename };
+      return assignFileToInput(targetInput, filePayload, opts);
     } catch (err) {
       return {
         uploaded: false,

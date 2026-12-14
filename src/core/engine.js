@@ -3555,7 +3555,20 @@
     return toSemanticText(parts.filter(Boolean).map(splitCamel).join(' '));
   }
 
-  function classifyFileInput(meta, totalFileInputs) {
+  const FILE_COVER_LETTER_RX = /\b(cover letter|covering letter|coverletter|motivation letter|letter of motivation|letter of interest|application letter|carta de presentacion|carta de motivacion|carta presentacion|carta motivacion|carta de interes)\b/;
+  const FILE_NON_RESUME_RX = /\b(photo|photograph|picture|avatar|headshot|image|foto|fotografia|imagen|transcript|academic record|expediente|expediente academico|notas|diploma|degree certificate|certificate|certificado|certificado academico|titulo academico|portfolio|portafolio|work sample|muestra|writing sample|id card|identity|documento de identidad|dni|nie|passport|pasaporte|visa|work permit|permiso de trabajo|driver.?s? license|carnet de conducir|permiso de conducir|reference|referencia|reference letter|carta de referencia|recommendation|recomendacion|recommendation letter|carta de recomendacion|additional documents?|other documents?|supporting documents?|other files?|additional files?|otros documentos?|otro documento|documentos? adicionales?|documentacion adicional|otros archivos|archivos? adicionales?|anexo|anexos)\b/;
+  const FILE_RESUME_RX = /\b(resume|cv|c\.v\.?|curriculum|curriculo|curriculum vitae|hoja de vida|vida laboral|sintesis curricular|adjuntar cv|subir cv|cargar cv|adjuntar curriculum|subir curriculum|cargar curriculum|adjuntar hoja de vida|subir hoja de vida|upload resume|attach resume|upload cv|attach cv|drop your resume|drop your cv|arrastra tu cv|selecciona tu cv|autofill with resume|autocompletar con cv|rellenar con cv)\b/;
+  const FILE_EXPLICIT_DOC_ACCEPT_RX = /\b(pdf|doc|docx|rtf|odt|msword|wordprocessingml)\b/;
+  const FILE_MEDIA_ACCEPT_RX = /\b(image|png|jpg|jpeg|gif|webp|svg|bmp|tiff|video|mp4|webm|mov|audio|mp3|wav)\b/;
+
+  function isMediaOnlyFileAccept(acceptRaw) {
+    const accept = normalizeText(acceptRaw || '');
+    if (!accept) return false;
+    if (FILE_EXPLICIT_DOC_ACCEPT_RX.test(accept)) return false;
+    return FILE_MEDIA_ACCEPT_RX.test(accept);
+  }
+
+  function matchExplicitFileCategory(meta, allowShortCoverAttr) {
     const f = meta || {};
     const primaryBlob = normalizeFileBlob([
       f.label,
@@ -3578,26 +3591,36 @@
       f.groupLabel,
       f.nearbyText
     ]);
-    const accept = normalizeText(f.accept || '');
-
-    const coverLetterRx = /\b(cover letter|covering letter|coverletter|motivation letter|letter of motivation|letter of interest|application letter|carta de presentacion|carta de motivacion|carta presentacion|carta motivacion|carta de interes)\b/;
-    const shortCoverAttr = /^(cover|carta)$/.test(normalizeFileBlob([f.name, f.id, f.dataAutomationId, f.dataTestId]));
-    const nonResumeRx = /\b(photo|photograph|picture|avatar|headshot|image|foto|fotografia|imagen|transcript|academic record|expediente|expediente academico|notas|diploma|degree certificate|certificate|certificado|certificado academico|titulo academico|portfolio|portafolio|work sample|muestra|writing sample|id card|identity|documento de identidad|dni|nie|passport|pasaporte|visa|work permit|permiso de trabajo|driver.?s? license|carnet de conducir|permiso de conducir|reference|referencia|reference letter|carta de referencia|recommendation|recomendacion|recommendation letter|carta de recomendacion|additional document|other document|supporting document|otros documentos|documento adicional|documentacion adicional|anexo|anexos)\b/;
-    const resumeRx = /\b(resume|cv|c\.v\.?|curriculum|curriculo|curriculum vitae|hoja de vida|vida laboral|sintesis curricular|adjuntar cv|subir cv|cargar cv|adjuntar curriculum|subir curriculum|cargar curriculum|adjuntar hoja de vida|subir hoja de vida|upload resume|attach resume|upload cv|attach cv|drop your resume|drop your cv|arrastra tu cv|selecciona tu cv|autofill with resume|autocompletar con cv|rellenar con cv)\b/;
+    const shortCoverAttr =
+      Boolean(allowShortCoverAttr) &&
+      /^(cover|carta)$/.test(normalizeFileBlob([f.name, f.id, f.dataAutomationId, f.dataTestId]));
 
     // Check explicit field attributes before section/container context so a shared header
     // like "Resume & Cover Letter" never misclassifies an explicit Resume/CV input.
-    if (shortCoverAttr || coverLetterRx.test(primaryBlob)) return 'cover_letter';
-    if (nonResumeRx.test(primaryBlob)) return 'ignore';
-    if (resumeRx.test(primaryBlob)) return 'resume';
+    if (shortCoverAttr || FILE_COVER_LETTER_RX.test(primaryBlob)) return 'cover_letter';
+    if (FILE_NON_RESUME_RX.test(primaryBlob)) return 'ignore';
+    if (FILE_RESUME_RX.test(primaryBlob)) return 'resume';
 
-    if (coverLetterRx.test(fullBlob)) return 'cover_letter';
-    if (nonResumeRx.test(fullBlob)) return 'ignore';
-    if (resumeRx.test(fullBlob)) return 'resume';
+    if (FILE_COVER_LETTER_RX.test(fullBlob)) return 'cover_letter';
+    if (FILE_NON_RESUME_RX.test(fullBlob)) return 'ignore';
+    if (FILE_RESUME_RX.test(fullBlob)) return 'resume';
 
-    // Fallback: if there is a single PDF-accepting file input on the page with no conflicting label
-    const acceptsPdf = !accept || accept.includes('pdf') || accept.includes('doc') || accept.includes('*');
-    if (totalFileInputs === 1 && acceptsPdf && !/\b(image|png|jpg|jpeg|gif|video|audio)\b/.test(accept)) {
+    return '';
+  }
+
+  function classifyUploadControl(meta) {
+    return matchExplicitFileCategory(meta, false) || 'ignore';
+  }
+
+  function classifyFileInput(meta, totalFileInputs) {
+    const explicit = matchExplicitFileCategory(meta, true);
+    if (explicit) return explicit;
+
+    const accept = normalizeText((meta && meta.accept) || '');
+    // Fallback: if there is a single document-capable file input on the page with no conflicting label
+    const acceptsExplicitDoc = FILE_EXPLICIT_DOC_ACCEPT_RX.test(accept);
+    const acceptsPdf = !accept || acceptsExplicitDoc || accept.includes('*');
+    if (totalFileInputs === 1 && acceptsPdf && !isMediaOnlyFileAccept(accept)) {
       return 'resume';
     }
 
@@ -3852,6 +3875,8 @@
     formatPhone,
     classifyFieldRaw,
     classifyFileInput,
+    classifyUploadControl,
+    isMediaOnlyFileAccept,
     detectRepeatableContext,
     classifyRepeatableField,
     resolveRepeatableFieldValue,

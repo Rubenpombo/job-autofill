@@ -310,6 +310,7 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
 
   if (shouldAttemptUpload) {
     try {
+      await clearMarksOnTab(tabId, tabUrl);
       await showStatusToast(tabId, '1/3 Detectando y subiendo CV...');
       let filePayload = null;
       let bridgeFetchError = '';
@@ -361,6 +362,7 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
         cvUpload.filename = filePayload.filename || cvUpload.filename;
         let uploadedFrameId = null;
         let alreadyFilledResult = null;
+        let manualControlResult = null;
         let frameError = '';
         let frameFailureReason = '';
         let sawNoResumeInput = false;
@@ -394,6 +396,8 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
             }
             if (r && r.alreadyHasFile) {
               alreadyFilledResult = r;
+            } else if (r && r.reason === 'manual_upload_control') {
+              if (!manualControlResult) manualControlResult = r;
             } else if (r && (r.reason === 'upload_exception' || r.reason === 'assign_failed' || r.reason === 'missing_payload' || r.reason === 'upload_fn_missing')) {
               if (!frameError) {
                 frameError = r.error || r.reason;
@@ -428,6 +432,16 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
               filename: filePayload.filename,
               reason: frameFailureReason || 'upload_exception',
               error: frameError
+            };
+          } else if (manualControlResult) {
+            cvUpload = {
+              attempted: true,
+              status: 'failed',
+              filename: filePayload.filename,
+              reason: 'manual_upload_control',
+              controlLabel: manualControlResult.controlLabel || '',
+              buttonLabel: manualControlResult.buttonLabel || '',
+              error: ''
             };
           } else if (sawNoResumeInput) {
             cvUpload = {
@@ -498,9 +512,11 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
     }
   }
 
+  const frameRunOpts = Object.assign({}, runOpts, { preserveCvMarks: shouldAttemptUpload });
+
   if (frameIds && frameIds.length > 0) {
     const settled = await Promise.allSettled(
-      frameIds.map((fid) => injectAndRunFrame(tabId, fid, profile, runOpts))
+      frameIds.map((fid) => injectAndRunFrame(tabId, fid, profile, frameRunOpts))
     );
     let anySucceeded = false;
     let firstError = null;
@@ -523,7 +539,7 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
     }
   } else {
     try {
-      results = await injectAndRunAllFramesFallback(tabId, profile, runOpts, true);
+      results = await injectAndRunAllFramesFallback(tabId, profile, frameRunOpts, true);
     } catch (err) {
       const msg = String(err && err.message ? err.message : err);
       if (tabUrl && tabUrl.toLowerCase().startsWith('file://')) {
@@ -532,7 +548,7 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
         );
       }
       try {
-        results = await injectAndRunAllFramesFallback(tabId, profile, runOpts, false);
+        results = await injectAndRunAllFramesFallback(tabId, profile, frameRunOpts, false);
       } catch (_retryErr) {
         throw new Error(msg);
       }
