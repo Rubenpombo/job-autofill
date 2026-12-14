@@ -3676,3 +3676,95 @@ test('HiBob/Uppy mixed document+image accept, plural Other documents guard, cust
     assert.deepEqual(resolved.optionCandidates, []);
   }
 });
+
+test('SAP SuccessFactors upload tiles and inner dialog inputs classify accurately (EN/ES)', () => {
+  // 1. SuccessFactors EN & ES Resume tiles vs Cover Letter tiles (even under shared section headers)
+  const resumeTiles = [
+    {
+      label: '* CV',
+      ariaLabel: '* CV Upload a Resume Opens a dialog',
+      sectionHeader: 'Resume and Cover Letter',
+      nearbyText: '* CV Upload a Resume Required Upload a Resume Opens a dialog'
+    },
+    {
+      label: 'Resume *',
+      ariaLabel: 'Resume Upload a Resume Opens a dialog',
+      nearbyText: 'Resume Upload a Resume Required'
+    },
+    {
+      label: '* Currículum',
+      ariaLabel: '* Currículum Subir un currículum Abre un cuadro de diálogo',
+      sectionHeader: 'CV y Carta de presentación',
+      nearbyText: '* Currículum Subir un currículum Obligatorio'
+    },
+    {
+      label: 'Resumen curricular',
+      ariaLabel: 'Adjuntar CV Abre un diálogo',
+      nearbyText: 'Resumen curricular Adjuntar CV'
+    }
+  ];
+  for (const meta of resumeTiles) {
+    assert.equal(engine.classifyUploadControl(meta), 'resume', `Expected resume for ${meta.label}`);
+  }
+
+  const coverTiles = [
+    {
+      label: 'Cover Letter',
+      ariaLabel: 'Cover Letter Attach a Cover Letter Opens a dialog',
+      sectionHeader: 'Resume and Cover Letter',
+      nearbyText: 'Cover Letter Attach a Cover Letter Opens a dialog'
+    },
+    {
+      label: 'Carta de presentación',
+      ariaLabel: 'Carta de presentación Adjuntar una carta de presentación Abre un cuadro de diálogo',
+      sectionHeader: 'CV y Carta de presentación',
+      nearbyText: 'Carta de presentación Adjuntar una carta de presentación'
+    },
+    {
+      label: 'Carta de motivación',
+      ariaLabel: 'Subir carta de motivación',
+      nearbyText: 'Carta de motivación'
+    }
+  ];
+  for (const meta of coverTiles) {
+    assert.equal(engine.classifyUploadControl(meta), 'cover_letter', `Expected cover_letter for ${meta.label}`);
+  }
+
+  // 2. Dialog inner input ("Upload from Device" / "Subir desde el dispositivo") classifies as resume only when sole file input
+  assert.equal(
+    engine.classifyFileInput(
+      {
+        label: 'Upload from Device',
+        name: 'fileData1',
+        id: '61:_file',
+        accept: '',
+        nearbyText: 'Select a source for your file upload Upload from Device Upload from Dropbox'
+      },
+      1
+    ),
+    'resume'
+  );
+  assert.equal(
+    engine.classifyFileInput(
+      {
+        label: 'Subir desde el dispositivo',
+        name: 'fileData1',
+        accept: '',
+        nearbyText: 'Selecciona una fuente para subir el archivo Subir desde el dispositivo'
+      },
+      1
+    ),
+    'resume'
+  );
+  assert.equal(
+    engine.classifyFileInput(
+      {
+        label: 'Upload from Device',
+        name: 'fileData1',
+        accept: ''
+      },
+      2
+    ),
+    'ignore'
+  );
+});

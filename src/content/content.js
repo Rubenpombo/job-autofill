@@ -1447,6 +1447,13 @@
       if (summary.cvUpload.reason === 'manual_upload_control') {
         const target = [summary.cvUpload.controlLabel, summary.cvUpload.buttonLabel].filter(Boolean).join(' > ') || 'CV/Resume';
         parts.push(`CV: adjuntar manualmente en ${target}`);
+      } else if (
+        summary.cvUpload.reason === 'upload_unconfirmed' ||
+        summary.cvUpload.reason === 'upload_rejected' ||
+        summary.cvUpload.reason === 'upload_timeout'
+      ) {
+        const target = [summary.cvUpload.controlLabel, summary.cvUpload.buttonLabel].filter(Boolean).join(' > ') || 'CV/Resume';
+        parts.push(`CV: subida no confirmada, adjuntar en ${target}`);
       } else {
         parts.push('CV: no se pudo adjuntar');
       }
@@ -2767,6 +2774,8 @@
       }
     }
 
+    collectMissingRequiredUploadControls(engine, opts, pendingRequired);
+
     const summary = { filled, corrected, skipped, pendingRequired, pendingReview };
     if (!opts.deferToast) {
       showToast(summary);
@@ -2857,7 +2866,10 @@
   const UPLOAD_TRIGGER_BTN_RX =
     /\b(add file|add files|upload|upload file|attach|attach file|browse|browse files|choose file|select file|add resume|upload resume|attach resume|add cv|upload cv|attach cv|adjuntar|subir|cargar|anadir archivo|agregar archivo|seleccionar archivo|elegir archivo|adjuntar cv|subir cv|adjuntar curriculum|subir curriculum)\b/;
   const UPLOAD_TRIGGER_NEGATIVE_RX =
-    /\b(submit|apply|next|continue|save|finish|send|delete|remove|cancel|back|clear|reset|close|enviar|aplicar|siguiente|continuar|guardar|eliminar|borrar|cancelar|cerrar|quitar|limpiar)\b/;
+    /\b(submit|apply|next|continue|save|finish|send|delete|remove|cancel|back|clear|reset|close|download|descargar|enviar|aplicar|siguiente|continuar|guardar|eliminar|borrar|cancelar|cerrar|quitar|limpiar)\b/;
+  const UPLOAD_CLOUD_SOURCE_RX =
+    /^(?:upload|attach|import|sign in|subir|adjuntar|cargar|importar)\s+(?:from|with|desde|con)\s+(?:dropbox|google\s*drive|onedrive|icloud|linkedin|indeed)\b/;
+  const UPLOAD_REQUIRED_WORD_RX = /\b(required|mandatory|obligatorio|obligatoria|requerido|requerida)\b/i;
 
   function isInActiveUploadModal(el) {
     return Boolean(
@@ -2867,10 +2879,45 @@
     );
   }
 
+  function isUppyUploadElement(el) {
+    return Boolean(
+      el &&
+      typeof el.closest === 'function' &&
+      el.closest('.uppy-Dashboard, .uppy-Root, b-media-uploader-dialog, careers-ui-upload-document-control')
+    );
+  }
+
+  function isInCoverLetterModal(el) {
+    if (!el || typeof el.closest !== 'function') return false;
+    const dlg = el.closest('[role="dialog"], [aria-modal="true"]');
+    if (!dlg) return false;
+    const hasCoverCloud = Boolean(dlg.querySelector('[onclick*="COVERLETTER" i]'));
+    const hasResumeCloud = Boolean(dlg.querySelector('[onclick*="RESUME" i]'));
+    return hasCoverCloud && !hasResumeCloud;
+  }
+
+  function isSfElementHidden(el) {
+    if (!el || el.nodeType !== 1) return true;
+    if (el.classList && el.classList.contains('displayNone')) return true;
+    if (el.closest && el.closest('.displayNone, [hidden]')) return true;
+    const style = window.getComputedStyle(el);
+    return style.display === 'none' || style.visibility === 'hidden';
+  }
+
+  function isIconTriggerVisible(btn) {
+    if (!btn || btn.nodeType !== 1) return false;
+    if (btn.closest('[hidden], .iti__hide, [aria-hidden="true"], .displayNone')) return false;
+    const style = window.getComputedStyle(btn);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    const host = btn.closest('.attachmentBtn, .attachWrapper, .attachmentField, .RCMFormField') || btn.parentElement;
+    return Boolean(host && isElementVisible(host, true));
+  }
+
   function findFileInputCandidates(engine) {
     const fileInputs = querySelectorAllDeep(document, 'input[type="file"]').filter((el) => !el.disabled);
     const resumeCandidates = [];
     for (const input of fileInputs) {
+      if (isInCoverLetterModal(input)) continue;
       const meta = buildFileInputMeta(input);
       if (engine.classifyFileInput(meta, fileInputs.length) === 'resume') {
         resumeCandidates.push(input);
@@ -2878,6 +2925,7 @@
     }
     if (resumeCandidates.length === 0 && fileInputs.length > 1) {
       const docCapable = fileInputs.filter((input) => {
+        if (isInCoverLetterModal(input)) return false;
         const meta = buildFileInputMeta(input);
         if (typeof engine.isMediaOnlyFileAccept === 'function' && engine.isMediaOnlyFileAccept(meta.accept)) {
           return false;
@@ -2898,24 +2946,29 @@
 
   function isUploadTriggerButton(btn, engine) {
     if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
-    if (!isElementVisible(btn, true)) return false;
+    if (btn.classList && btn.classList.contains('displayNone')) return false;
+    if (btn.id && /_attachDownloadLabel$/i.test(btn.id)) return false;
+    const onclickAttr = btn.getAttribute('onclick') || '';
+    if (/downloadAttach/i.test(onclickAttr)) return false;
+    if (!isElementVisible(btn, true) && !isIconTriggerVisible(btn)) return false;
     const raw = [
       getCleanNodeText(btn, null),
       btn.getAttribute('aria-label') || '',
-      btn.getAttribute('title') || ''
+      btn.getAttribute('title') || '',
+      getTextFromIds(btn.getAttribute('aria-labelledby'), btn)
     ]
       .filter(Boolean)
       .join(' ');
     const norm = engine.normalizeText(raw);
-    if (!norm || norm.length > 80) return false;
-    if (UPLOAD_TRIGGER_NEGATIVE_RX.test(norm)) return false;
+    if (!norm || norm.length > 120) return false;
+    if (UPLOAD_TRIGGER_NEGATIVE_RX.test(norm) || UPLOAD_CLOUD_SOURCE_RX.test(norm)) return false;
     return UPLOAD_TRIGGER_BTN_RX.test(norm);
   }
 
   function findCustomUploadWrapper(btn, engine) {
     let best = btn.parentElement;
     let curr = btn.parentElement;
-    for (let depth = 0; depth < 6 && curr && curr !== document.body && curr !== document.documentElement; depth++) {
+    for (let depth = 0; depth < 8 && curr && curr !== document.body && curr !== document.documentElement; depth++) {
       if (curr.tagName === 'FORM' || curr.tagName === 'SECTION') break;
       if (countFormControls(curr) > 0) break;
       const btns = Array.from(curr.querySelectorAll('button, [role="button"], a[role="button"]')).filter((b) =>
@@ -2925,26 +2978,38 @@
       best = curr;
       curr = curr.parentElement;
     }
+    if (best && /\bcol-/i.test(best.className || '')) {
+      const semantic = best.querySelector('.RCMFormField, .attachmentField, .form-element, .field, .form-field');
+      if (semantic && semantic.contains(btn)) {
+        return semantic;
+      }
+    }
     return best || btn.parentElement;
   }
 
-  function buildCustomUploadMeta(wrapper, triggerBtn) {
-    let label = '';
-    if (wrapper) {
-      const labelEl = wrapper.querySelector(
-        '.label, label, legend, .question-title, .application-label, [data-automation-id*="label"], h3, h4, h5'
-      );
-      if (labelEl && (!triggerBtn || !triggerBtn.contains(labelEl)) && !hasFormControls(labelEl)) {
-        label = getCleanNodeText(labelEl, triggerBtn || null);
-      }
+  function extractCustomUploadLabel(wrapper, triggerBtn) {
+    if (!wrapper) return '';
+    const labelEl = wrapper.querySelector(
+      '.rcmFormFieldLabel, .label, label, legend, .question-title, .application-label, [data-automation-id*="label"], h3, h4, h5'
+    );
+    if (labelEl && (!triggerBtn || !triggerBtn.contains(labelEl)) && !hasFormControls(labelEl)) {
+      return getCleanNodeText(labelEl, triggerBtn || null);
     }
+    return '';
+  }
+
+  function buildCustomUploadMeta(wrapper, triggerBtn) {
+    const label = extractCustomUploadLabel(wrapper, triggerBtn);
     const nearbyText = wrapper ? getCleanNodeText(wrapper, triggerBtn || null).slice(0, 260) : '';
     const sectionCtx = extractSectionContext(triggerBtn || wrapper);
     const sectionHeader = sectionCtx ? sectionCtx.sectionHeader : '';
     const buttonText = triggerBtn ? getCleanNodeText(triggerBtn, null) : '';
+    const ariaLabel = triggerBtn
+      ? triggerBtn.getAttribute('aria-label') || getTextFromIds(triggerBtn.getAttribute('aria-labelledby'), triggerBtn)
+      : '';
     return {
       label: label || nearbyText,
-      ariaLabel: triggerBtn ? triggerBtn.getAttribute('aria-label') || '' : '',
+      ariaLabel,
       name: triggerBtn ? triggerBtn.getAttribute('name') || '' : '',
       id: (wrapper && wrapper.id) || (triggerBtn && triggerBtn.id) || '',
       placeholder: '',
@@ -2956,11 +3021,182 @@
     };
   }
 
-  function findCustomResumeUploadControl(engine) {
+  function extractCustomUploadButtonLabel(wrapper, triggerBtn) {
+    if (triggerBtn) {
+      const direct = getCleanNodeText(triggerBtn, null);
+      if (direct) return direct;
+    }
+    if (wrapper) {
+      const promptEl = wrapper.querySelector('[id$="_attachLabel"], .attachmentLabel');
+      if (promptEl && !isSfElementHidden(promptEl)) {
+        const promptTxt = getCleanNodeText(promptEl, null);
+        if (promptTxt) return promptTxt;
+      }
+    }
+    if (triggerBtn) {
+      const aria =
+        triggerBtn.getAttribute('aria-label') ||
+        getTextFromIds(triggerBtn.getAttribute('aria-labelledby'), triggerBtn);
+      return String(aria || '')
+        .replace(/\b(?:opens a dialog|abre un cuadro de di[a\u00e1]logo|abre un di[a\u00e1]logo)\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+    return '';
+  }
+
+  function isSuccessFactorsTile(wrapper) {
+    if (!wrapper) return false;
+    return Boolean(
+      (typeof wrapper.matches === 'function' && wrapper.matches('.attachmentField, .attachWrapper, .attachmentBtn')) ||
+      wrapper.querySelector('.attachWrapper, .attachmentBtn, [id$="_attach"], [id$="_attachLabel"], [id$="_attachSuccess"], [id$="_attachDownloadLabel"]')
+    );
+  }
+
+  function inspectSuccessFactorsTileState(wrapper, category) {
+    const attachBtn = wrapper.querySelector('[id$="_attach"], .attachmentBtn');
+    const loadingEl = wrapper.querySelector('[id$="_attachLoading"], .attachLoading');
+    const successEl = wrapper.querySelector('[id$="_attachSuccess"], .attachSuccessIcon');
+    const downloadWrapper = wrapper.querySelector('[id$="_attachDownloadLabel"]');
+    const downloadLink = wrapper.querySelector('[id$="_attachDownloadLabelLink"]') || downloadWrapper;
+    const promptEl = wrapper.querySelector('[id$="_attachLabel"]');
+    const validationEl = wrapper.querySelector('[id$="_validationMsg"], .rcmValidationMsgArea');
+
+    const isLoading = Boolean(loadingEl && !isSfElementHidden(loadingEl));
+    const validationError = validationEl && !isSfElementHidden(validationEl) ? getCleanNodeText(validationEl, null) : '';
+    const hasSuccessIcon = Boolean(successEl && !isSfElementHidden(successEl));
+    const hasSuccessClass = Boolean(
+      attachBtn && (attachBtn.classList.contains('successBtn') || attachBtn.classList.contains('successBG'))
+    );
+    const promptText = promptEl ? getCleanNodeText(promptEl, null) : '';
+    const downloadText = downloadWrapper && !isSfElementHidden(downloadWrapper)
+      ? getCleanNodeText(downloadLink, null)
+      : '';
+    const hasDownloadFilename = Boolean(
+      downloadText &&
+      downloadText.toLowerCase() !== promptText.toLowerCase() &&
+      !/^(?:upload a resume|attach a cover letter|subir\b|adjuntar\b|cargar\b)/i.test(downloadText)
+    );
+    let quickApplyName = '';
+    if (category === 'resume') {
+      const qaInput = document.getElementById('paramResumeFileName');
+      if (qaInput && qaInput.value && qaInput.value.trim()) {
+        quickApplyName = qaInput.value.trim();
+      }
+    }
+    const confirmed = Boolean(
+      !validationError &&
+      !isLoading &&
+      (hasSuccessIcon || hasSuccessClass || hasDownloadFilename || quickApplyName)
+    );
+    return {
+      isLoading,
+      validationError,
+      confirmed,
+      existingName: (hasDownloadFilename ? downloadText : '') || quickApplyName
+    };
+  }
+
+  function isRequiredUploadControl(wrapper, triggerBtn, meta) {
+    if (meta && (REQUIRED_ASTERISK_RX.test(meta.label || '') || REQUIRED_ASTERISK_RX.test(meta.ariaLabel || ''))) {
+      return true;
+    }
+    for (const el of [wrapper, triggerBtn]) {
+      if (!el) continue;
+      if (
+        (typeof el.hasAttribute === 'function' && el.hasAttribute('required')) ||
+        el.getAttribute('aria-required') === 'true' ||
+        el.getAttribute('data-required') === 'true' ||
+        hasRequiredClass(el)
+      ) {
+        return true;
+      }
+    }
+    if (wrapper) {
+      const indicators = wrapper.querySelectorAll(
+        '.requiredField, .required, .mandatory, .rcmFormFieldLabel, .label, label, legend, .question-title, .application-label, [data-automation-id*="label"], [class*="label" i]'
+      );
+      for (const node of indicators) {
+        if (isSfElementHidden(node)) continue;
+        if (
+          hasRequiredClass(node) ||
+          node.getAttribute('aria-required') === 'true' ||
+          node.getAttribute('data-required') === 'true' ||
+          hasRequiredPseudoAsterisk(node) ||
+          REQUIRED_ASTERISK_RX.test(getCleanNodeText(node, null))
+        ) {
+          return true;
+        }
+      }
+      const ariaTooltips = wrapper.querySelectorAll('[id$="_ariaAttachLabel"], [role="tooltip"], .hiddenAriaContent');
+      for (const tip of ariaTooltips) {
+        if (UPLOAD_REQUIRED_WORD_RX.test(tip.textContent || '')) {
+          return true;
+        }
+      }
+    }
+    return hasRequiredWrapperIndicator(triggerBtn || wrapper, triggerBtn ? [triggerBtn] : [wrapper]);
+  }
+
+  function inspectCustomUploadState(wrapper, triggerBtn, category) {
+    if (isSuccessFactorsTile(wrapper)) {
+      const sf = inspectSuccessFactorsTileState(wrapper, category);
+      return {
+        isSuccessFactors: true,
+        alreadyFilled: sf.confirmed,
+        existingName: sf.existingName
+      };
+    }
+    const bFile = wrapper.querySelector('b-file, [filename], [data-filename]');
+    let existingName = bFile
+      ? (bFile.getAttribute('filename') || bFile.getAttribute('data-filename') || getCleanNodeText(bFile, null))
+      : '';
+    if (!existingName) {
+      const match = getCleanNodeText(wrapper, triggerBtn || null).match(/[^\s/\\]+\.(?:pdf|docx?|rtf|odt)\b/i);
+      if (match) existingName = match[0];
+    }
+    return {
+      isSuccessFactors: false,
+      alreadyFilled: Boolean(existingName),
+      existingName
+    };
+  }
+
+  function collectCustomUploadControls(engine) {
     const classifyControl =
       typeof engine.classifyUploadControl === 'function'
         ? engine.classifyUploadControl
         : (m) => engine.classifyFileInput(m, 2);
+
+    const seenWrappers = new Set();
+    const controls = [];
+
+    const registerControl = (wrapper, triggerBtn) => {
+      if (!wrapper) return;
+      for (const existing of seenWrappers) {
+        if (existing === wrapper || existing.contains(wrapper) || wrapper.contains(existing)) {
+          return;
+        }
+      }
+      seenWrappers.add(wrapper);
+      const meta = buildCustomUploadMeta(wrapper, triggerBtn);
+      const category = classifyControl(meta);
+      const state = inspectCustomUploadState(wrapper, triggerBtn, category);
+      const buttonLabel = extractCustomUploadButtonLabel(wrapper, triggerBtn);
+      const explicitLabel = extractCustomUploadLabel(wrapper, triggerBtn);
+      const controlLabel = explicitLabel || (category === 'resume' ? 'CV / Resume' : meta.label || '');
+      controls.push({
+        category,
+        button: triggerBtn || null,
+        container: wrapper,
+        controlLabel,
+        buttonLabel,
+        required: isRequiredUploadControl(wrapper, triggerBtn, meta),
+        isSuccessFactors: state.isSuccessFactors,
+        alreadyFilled: state.alreadyFilled,
+        existingName: state.existingName
+      });
+    };
 
     const buttons = querySelectorAllDeep(document, 'button, [role="button"], a[role="button"]').filter((b) =>
       isUploadTriggerButton(b, engine)
@@ -2968,43 +3204,138 @@
     for (const btn of buttons) {
       if (isInActiveUploadModal(btn)) continue;
       const wrapper = findCustomUploadWrapper(btn, engine);
-      const meta = buildCustomUploadMeta(wrapper, btn);
-      if (classifyControl(meta) === 'resume') {
-        return {
-          kind: 'trigger',
-          button: btn,
-          container: wrapper || btn,
-          label: meta.label || 'Resume',
-          buttonLabel: getCleanNodeText(btn, null) || btn.getAttribute('aria-label') || ''
-        };
-      }
+      registerControl(wrapper || btn, btn);
     }
 
-    // Also check if a custom upload control already shows an attached file (e.g. HiBob <b-file>)
     const customContainers = querySelectorAllDeep(
       document,
-      'careers-ui-upload-document-control, [class*="upload-document" i], [class*="file-upload" i]'
+      'careers-ui-upload-document-control, .RCMFormField.attachmentField, .attachWrapper, [class*="upload-document" i], [class*="file-upload" i]'
     );
     for (const container of customContainers) {
-      if (!isElementVisible(container, true)) continue;
-      const meta = buildCustomUploadMeta(container, null);
-      if (classifyControl(meta) !== 'resume') continue;
-      const bFile = container.querySelector('b-file, [filename], [data-filename]');
-      let existingName = bFile ? (bFile.getAttribute('filename') || bFile.getAttribute('data-filename') || getCleanNodeText(bFile, null)) : '';
-      if (!existingName) {
-        const match = getCleanNodeText(container, null).match(/[^\s/\\]+\.(?:pdf|docx?|rtf|odt)\b/i);
-        if (match) existingName = match[0];
+      if (isInActiveUploadModal(container)) continue;
+      if (isSfElementHidden(container) && !isElementVisible(container, true)) continue;
+      let alreadyCovered = false;
+      for (const w of seenWrappers) {
+        if (w === container || w.contains(container) || container.contains(w)) {
+          alreadyCovered = true;
+          break;
+        }
       }
-      if (existingName) {
-        return { kind: 'already_filled', container, existingName };
+      if (alreadyCovered) continue;
+      const fallbackTrigger =
+        container.querySelector('[role="button"]:not(.displayNone), button:not(.displayNone), [id$="_attachLabel"]:not(.displayNone)') ||
+        null;
+      registerControl(container, fallbackTrigger);
+    }
+
+    return controls;
+  }
+
+  function findCustomResumeUploadControl(engine) {
+    const resumeControls = collectCustomUploadControls(engine).filter((c) => c.category === 'resume');
+    const filled = resumeControls.find((c) => c.alreadyFilled);
+    if (filled) {
+      return Object.assign({ kind: 'already_filled' }, filled);
+    }
+    const trigger = resumeControls.find((c) => c.button);
+    if (trigger) {
+      return Object.assign({ kind: 'trigger' }, trigger);
+    }
+    return resumeControls[0] ? Object.assign({ kind: 'static' }, resumeControls[0]) : null;
+  }
+
+  async function waitForCustomUploadConfirmation(customControl, targetInput, filePayload) {
+    const maxNonLoadingMs = 240;
+    const maxLoadingMs = 5000;
+    const pollMs = 60;
+    const start = Date.now();
+    let sawLoading = false;
+
+    while (true) {
+      const state = inspectSuccessFactorsTileState(customControl.container, 'resume');
+      if (state.isLoading) sawLoading = true;
+      if (state.validationError) {
+        return { confirmed: false, reason: 'upload_rejected', error: state.validationError };
+      }
+      if (state.confirmed) {
+        return { confirmed: true, filename: state.existingName || filePayload.filename };
+      }
+      const elapsed = Date.now() - start;
+      const limit = state.isLoading || sawLoading ? maxLoadingMs : maxNonLoadingMs;
+      if (elapsed >= limit) {
+        return {
+          confirmed: false,
+          reason: state.isLoading || sawLoading ? 'upload_timeout' : 'upload_unconfirmed',
+          error: ''
+        };
+      }
+      await sleep(pollMs);
+    }
+  }
+
+  function formatMissingUploadLabel(ctrl, engine) {
+    const cleanControl = String((ctrl && ctrl.controlLabel) || '')
+      .replace(/^\s*\*\s*/, '')
+      .replace(/\s*\*\s*$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const cleanBtn = String((ctrl && ctrl.buttonLabel) || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleanControl && cleanBtn) {
+      if (engine.normalizeText(cleanControl).includes(engine.normalizeText(cleanBtn))) {
+        return cleanControl;
+      }
+      return `${cleanControl} (${cleanBtn})`;
+    }
+    return cleanControl || cleanBtn || 'CV / Resume';
+  }
+
+  function collectMissingRequiredUploadControls(engine, opts, pendingRequired) {
+    const seen = new Set(pendingRequired);
+    const customControls = collectCustomUploadControls(engine);
+    const coveredContainers = [];
+
+    for (const ctrl of customControls) {
+      if (ctrl.category !== 'resume') continue;
+      if (ctrl.container) coveredContainers.push(ctrl.container);
+      if (ctrl.alreadyFilled || !ctrl.required) continue;
+
+      // For non-SuccessFactors widgets (e.g. HiBob Uppy), an attached file in an active modal counts as filled
+      if (!ctrl.isSuccessFactors && opts && opts.preserveCvMarks) {
+        const hasModalFile = querySelectorAllDeep(document, 'input[type="file"]').some(
+          (inp) => isInActiveUploadModal(inp) && isUppyUploadElement(inp) && inp.files && inp.files.length > 0
+        );
+        if (hasModalFile) continue;
+      }
+
+      markElement(ctrl.container || ctrl.button, 'pending', true);
+      const label = formatMissingUploadLabel(ctrl, engine);
+      if (!seen.has(label)) {
+        seen.add(label);
+        pendingRequired.push(label);
       }
     }
 
-    return null;
+    const { resumeCandidates } = findFileInputCandidates(engine);
+    for (const inp of resumeCandidates) {
+      if (isInActiveUploadModal(inp)) continue;
+      if (coveredContainers.some((c) => c.contains(inp))) continue;
+      if (inp.files && inp.files.length > 0) continue;
+      const meta = buildFileInputMeta(inp);
+      if (!isRequiredField(inp, meta)) continue;
+      const visualTarget = isElementVisible(inp, true) ? inp : (findFileInputWrapper(inp) || inp);
+      markElement(visualTarget, 'pending', true);
+      const label = formatPendingLabel(meta, 'CV / Resume');
+      if (!seen.has(label)) {
+        seen.add(label);
+        pendingRequired.push(label);
+      }
+    }
   }
 
   function assignFileToInput(targetInput, filePayload, options) {
-    const opts = Object.assign({ overwrite: false }, options || {});
+    const opts = Object.assign({ overwrite: false, skipMark: false }, options || {});
     if (targetInput.files && targetInput.files.length > 0 && !opts.overwrite) {
       return {
         uploaded: false,
@@ -3030,11 +3361,13 @@
     targetInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
     syncAtsCaptureState();
 
-    const visualTarget = isElementVisible(targetInput, true)
-      ? targetInput
-      : targetInput.closest('label, [class*="dropzone"], [class*="upload"], [data-automation-id], [role="dialog"]') || targetInput.parentElement;
-    if (visualTarget) {
-      markElement(visualTarget, 'filled', true);
+    if (!opts.skipMark) {
+      const visualTarget = isElementVisible(targetInput, true)
+        ? targetInput
+        : targetInput.closest('label, [class*="dropzone"], [class*="upload"], [data-automation-id], [role="dialog"]') || targetInput.parentElement;
+      if (visualTarget) {
+        markElement(visualTarget, 'filled', true);
+      }
     }
 
     return { uploaded: true, filename: filePayload.filename };
@@ -3049,6 +3382,8 @@
       }
 
       let { fileInputs, resumeCandidates } = findFileInputCandidates(engine);
+      let activeCustomControl = null;
+      let preExistingInputs = new Set(fileInputs);
 
       if (resumeCandidates.length === 0) {
         const customControl = findCustomResumeUploadControl(engine);
@@ -3062,6 +3397,7 @@
             };
           }
           if (customControl.kind === 'trigger' && customControl.button) {
+            activeCustomControl = customControl;
             clickLikeUser(customControl.button);
             for (let attempt = 0; attempt < 6; attempt++) {
               await sleep(75);
@@ -3075,10 +3411,18 @@
               return {
                 uploaded: false,
                 reason: 'manual_upload_control',
-                controlLabel: customControl.label || 'Resume',
+                controlLabel: customControl.controlLabel || 'CV / Resume',
                 buttonLabel: customControl.buttonLabel || ''
               };
             }
+          } else if (customControl.kind === 'static') {
+            markElement(customControl.container || customControl.button, 'pending', true);
+            return {
+              uploaded: false,
+              reason: 'manual_upload_control',
+              controlLabel: customControl.controlLabel || 'CV / Resume',
+              buttonLabel: customControl.buttonLabel || ''
+            };
           }
         }
       }
@@ -3091,13 +3435,47 @@
       }
 
       const targetInput =
+        resumeCandidates.find((inp) => !preExistingInputs.has(inp)) ||
+        resumeCandidates.find((inp) => isInActiveUploadModal(inp)) ||
         resumeCandidates.find((inp) => {
           const w = findFileInputWrapper(inp);
           const parentHidden = inp.parentElement && inp.parentElement.closest('[hidden]');
           return !parentHidden && (isElementVisible(inp, true) || (w && isElementVisible(w, true)));
-        }) || resumeCandidates[0];
+        }) ||
+        resumeCandidates[0];
 
-      return assignFileToInput(targetInput, filePayload, opts);
+      if (!activeCustomControl && isInActiveUploadModal(targetInput) && !isUppyUploadElement(targetInput)) {
+        const sfControl = collectCustomUploadControls(engine).find(
+          (c) => c.category === 'resume' && c.isSuccessFactors
+        );
+        if (sfControl) activeCustomControl = sfControl;
+      }
+
+      const needsConfirmation = Boolean(activeCustomControl && activeCustomControl.isSuccessFactors);
+      const assignRes = assignFileToInput(
+        targetInput,
+        filePayload,
+        Object.assign({}, opts, { skipMark: needsConfirmation })
+      );
+      if (!assignRes.uploaded || !needsConfirmation) {
+        return assignRes;
+      }
+
+      const confirmRes = await waitForCustomUploadConfirmation(activeCustomControl, targetInput, filePayload);
+      if (confirmRes.confirmed) {
+        markElement(activeCustomControl.container || targetInput, 'filled', true);
+        return { uploaded: true, filename: confirmRes.filename || filePayload.filename };
+      }
+
+      markElement(activeCustomControl.container || activeCustomControl.button || targetInput, 'pending', true);
+      return {
+        uploaded: false,
+        selectedOnly: Boolean(targetInput.files && targetInput.files.length > 0),
+        reason: confirmRes.reason || 'upload_unconfirmed',
+        controlLabel: activeCustomControl.controlLabel || 'CV / Resume',
+        buttonLabel: activeCustomControl.buttonLabel || 'Upload a Resume',
+        error: confirmRes.error || ''
+      };
     } catch (err) {
       return {
         uploaded: false,

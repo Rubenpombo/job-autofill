@@ -2697,3 +2697,386 @@ test('Browser regression: HiBob Resume > Add file / Uppy modal detection (withou
     }
   }
 });
+
+test('Browser regression: SAP SuccessFactors Upload a Resume vs Attach a Cover Letter tiles, selection vs confirmed upload, and missing required CV flagging (EN/ES)', async (t) => {
+  const buildSuccessFactorsHtml = ({ lang, mode }) => {
+    const isEs = lang === 'es';
+    const L = isEs
+      ? {
+          cvLabel: 'Currículum',
+          uploadResume: 'Subir un currículum',
+          requiredWord: 'Obligatorio',
+          opensDialog: 'Abre un cuadro de diálogo',
+          coverTitle: 'Carta de presentación',
+          attachCover: 'Adjuntar una carta de presentación',
+          chooseSource: 'Selecciona un origen para subir tu archivo',
+          fromDevice: 'Subir desde el dispositivo',
+          uploading: 'Subiendo...',
+          uploadedOk: 'Archivo subido correctamente',
+          email: 'Correo electrónico:',
+          first: 'Nombre:',
+          last: 'Apellidos:',
+          phone: 'Teléfono',
+          city: 'Ciudad',
+          password: 'Elige una contraseña:',
+          rejectedMsg: 'El servidor rechazó el archivo adjunto.'
+        }
+      : {
+          cvLabel: 'CV',
+          uploadResume: 'Upload a Resume',
+          requiredWord: 'Required',
+          opensDialog: 'Opens a dialog',
+          coverTitle: 'Cover Letter',
+          attachCover: 'Attach a Cover Letter',
+          chooseSource: 'Select a source for your file upload',
+          fromDevice: 'Upload from Device',
+          uploading: 'Uploading...',
+          uploadedOk: 'File is uploaded successfully',
+          email: 'Email Address:',
+          first: 'First Name:',
+          last: 'Last Name:',
+          phone: 'Phone',
+          city: 'City',
+          password: 'Choose Password:',
+          rejectedMsg: 'Server rejected the uploaded file.'
+        };
+
+    const isAlreadyFilled = mode === 'already-filled';
+    const successCss = mode === 'static-sanitized'
+      ? ''
+      : '<style>.displayNone { display: none; } .hiddenAriaContent { position: absolute; left: -9999px; }</style>';
+
+    const dialogScript = mode === 'static-sanitized'
+      ? `<script>
+          window.__clickedTiles = [];
+          document.getElementById('60:_attachIcon').addEventListener('click', () => { window.__clickedTiles.push('resume'); });
+          document.getElementById('62:_attachIcon').addEventListener('click', () => { window.__clickedTiles.push('cover'); });
+        </script>`
+      : `<script>
+          window.__clickedTiles = [];
+          window.__dialogEvents = { resumeChanges: 0, coverChanges: 0 };
+          function openUploadDialog(kind) {
+            const existing = document.getElementById('65:wrapper');
+            if (existing) existing.remove();
+            const dlg = document.createElement('div');
+            dlg.setAttribute('role', 'dialog');
+            dlg.id = '65:wrapper';
+            dlg.setAttribute('aria-modal', 'true');
+            dlg.className = 'globalCallout calloutPopupWrapper calloutPopupArrow';
+            dlg.setAttribute('aria-label', ${JSON.stringify(L.chooseSource)});
+            const cloudType = kind === 'cover' ? 'COVERLETTER' : 'RESUME';
+            dlg.innerHTML = \`
+              <div id="61:_attachUploadOptions" class="attachmentUploadOptions">
+                <div id="61:_attachOptions" class="attachmentOptions">
+                  <span id="61:_attachLabel" class="attachmentLabel chooseUpload">
+                    <span id="61:_uploadComputer" tabindex="-1">${L.fromDevice}</span><br>
+                    <input tabindex="0" type="file" aria-labelledby="61:_uploadComputer" id="61:_file" class="fileUpload" name="fileData1">
+                  </span>
+                </div>
+                <div id="71:_cloudAttach" class="attachmentOptions" onclick="juic.fire('71:','openCloudChooser','\${cloudType}',event);">
+                  <span role="button" tabindex="0">Upload from Dropbox</span>
+                </div>
+              </div>\`;
+            document.body.appendChild(dlg);
+            const fileInput = document.getElementById('61:_file');
+            fileInput.addEventListener('change', (e) => {
+              if (kind === 'cover') {
+                window.__dialogEvents.coverChanges++;
+                return;
+              }
+              window.__dialogEvents.resumeChanges++;
+              const f = e.target.files && e.target.files[0];
+              if (!f) return;
+              if (${JSON.stringify(mode)} === 'quickapply-confirmed') {
+                document.getElementById('paramResumeFileName').value = f.name;
+                document.getElementById('paramResumeContent').value = 'JVBERi0xLjQK';
+                document.getElementById('60:_attach').classList.add('successBtn', 'successBG');
+                document.getElementById('60:_attachSuccess').classList.remove('displayNone');
+                const lbl = document.getElementById('60:_attachLabel');
+                if (lbl) lbl.remove();
+                const dl = document.getElementById('60:_attachDownloadLabel');
+                dl.classList.remove('displayNone');
+                dl.setAttribute('aria-hidden', 'true');
+                document.getElementById('60:_attachDownloadLabelLink').textContent = f.name;
+                dlg.style.display = 'none';
+              } else if (${JSON.stringify(mode)} === 'server-rejected') {
+                document.getElementById('60:_attachLoading').classList.remove('displayNone');
+                setTimeout(() => {
+                  document.getElementById('60:_attachLoading').classList.add('displayNone');
+                  const msg = document.getElementById('60:_validationMsg');
+                  msg.classList.remove('displayNone');
+                  msg.textContent = ${JSON.stringify(L.rejectedMsg)};
+                }, 90);
+              }
+              // In 'selection-unconfirmed', the file stays selected on #61:_file with no tile confirmation
+            });
+          }
+          document.getElementById('60:_attachIcon').addEventListener('click', () => {
+            window.__clickedTiles.push('resume');
+            openUploadDialog('resume');
+          });
+          document.getElementById('62:_attachIcon').addEventListener('click', () => {
+            window.__clickedTiles.push('cover');
+            openUploadDialog('cover');
+          });
+        </script>`;
+
+    return `<!DOCTYPE html>
+<html lang="${lang}">
+<head>
+  <meta charset="utf-8">
+  <title>Career Opportunities: AI Innovation Engineer (${lang} - ${mode})</title>
+  ${successCss}
+</head>
+<body>
+  <form id="app">
+    <input type="hidden" id="paramResumeFileName" name="paramResumeFileName" value="${isAlreadyFilled ? 'existing_resume.pdf' : ''}">
+    <input type="hidden" id="paramResumeContent" name="paramResumeContent" value="">
+    <input type="hidden" id="paramCoverLetterFileName" name="paramCoverLetterFileName" value="">
+    <input type="hidden" id="paramCoverLetterContent" name="paramCoverLetterContent" value="">
+
+    <div class="attachmentFlexContainer">
+      <div class="col-md-3 col-xs-12 col-sm-4">
+        <div id="resume-tile" class="RCMFormField rcmFormElement attachmentField">
+          <label id="52:" for="" class="rcmFormFieldLabel"><span class="requiredField" aria-hidden="true" role="presentation">*</span>&nbsp;${L.cvLabel}</label>
+          <div class="attachmentComponentInput" id="51:_fieldComponentInput">
+            <div id="60:_attachWrapper" class="attachWrapper">
+              <div id="60:_requiredfieldWrapper" class="requiredFieldWrapper">
+                <div id="60:_attach" class="attachmentBtn${isAlreadyFilled ? ' successBtn successBG' : ''}" style="display:inline-block;">
+                  <div id="60:_attachLoading" aria-live="polite" role="alert" class="attachLoading displayNone"><strong class="icon_loading">${L.uploading}</strong></div>
+                  <div tabindex="-1" id="60:_attachSuccess" role="alert" class="glyphicon glyphicon-ok-circle attachSuccessIcon${isAlreadyFilled ? '' : ' displayNone'}"><span class="hiddenAriaContent">${L.uploadedOk}</span></div>
+                  <span role="tooltip" class="hiddenAriaContent" id="60:_ariaAttachLabel">${L.uploadResume}  ${L.requiredWord}</span>
+                  ${isAlreadyFilled ? '' : `<div tabindex="-1" id="60:_attachLabel" class="attachmentLabel attachmentText"><span>${L.uploadResume}</span></div>`}
+                  <div role="button" aria-labelledby="52: 60:_ariaAttachLabel" tabindex="0" id="60:_attachDownloadLabel" class="attachmentLabel attachmentText${isAlreadyFilled ? '' : ' displayNone'}">
+                    <span id="60:_attachDownloadLabelLink">${isAlreadyFilled ? 'existing_resume.pdf' : L.uploadResume}</span>
+                  </div>
+                  <div class="attachActions">
+                    <span tabindex="0" role="button" aria-labelledby="52: 60:_ariaActionLabel" id="60:_attachIcon" class="glyphicon glyphicon-plus-sign addAttachments"></span>
+                    <span class="hiddenAriaContent" role="tooltip" id="60:_ariaActionLabel">${L.uploadResume} ${L.opensDialog}</span>
+                  </div>
+                  <div id="60:_attachForm" class="displayNone"></div>
+                </div>
+                <div tabindex="-1" id="60:_validationMsg" role="alert" class="rcmValidationMsgArea displayNone qaResume"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-md-3 col-xs-12 col-sm-4">
+        <div id="cover-tile" class="RCMFormField rcmFormElement attachmentField">
+          <label id="57:" for="" class="rcmFormFieldLabel">${L.coverTitle}</label>
+          <div class="attachmentComponentInput" id="56:_fieldComponentInput">
+            <div id="62:_attachWrapper" class="attachWrapper">
+              <div id="62:_requiredfieldWrapper" class="requiredFieldWrapper">
+                <div id="62:_attach" class="attachmentBtn" style="display:inline-block;">
+                  <div id="62:_attachLoading" aria-live="polite" role="alert" class="attachLoading displayNone"><strong class="icon_loading">${L.uploading}</strong></div>
+                  <div tabindex="-1" id="62:_attachSuccess" role="alert" class="glyphicon glyphicon-ok-circle attachSuccessIcon displayNone"><span class="hiddenAriaContent">${L.uploadedOk}</span></div>
+                  <span role="tooltip" class="hiddenAriaContent" id="62:_ariaAttachLabel">${L.attachCover} </span>
+                  <div tabindex="-1" id="62:_attachLabel" class="attachmentLabel attachmentText"><span>${L.attachCover}</span></div>
+                  <div role="button" aria-labelledby="57: 62:_ariaAttachLabel" tabindex="0" id="62:_attachDownloadLabel" class="attachmentLabel attachmentText displayNone">
+                    <span id="62:_attachDownloadLabelLink">${L.attachCover}</span>
+                  </div>
+                  <div class="attachActions">
+                    <span tabindex="0" role="button" aria-labelledby="57: 62:_ariaActionLabel" id="62:_attachIcon" class="glyphicon glyphicon-plus-sign addAttachments"></span>
+                    <span class="hiddenAriaContent" role="tooltip" id="62:_ariaActionLabel">${L.attachCover} ${L.opensDialog}</span>
+                  </div>
+                </div>
+                <div tabindex="-1" id="62:_validationMsg" role="alert" class="rcmValidationMsgArea displayNone qaCoverLetter"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="RCMFormField"><label for="sf-email">${L.email} <span class="requiredField">*</span></label><input id="sf-email" type="email" required></div>
+    <div class="RCMFormField"><label for="sf-pw">${L.password} <span class="requiredField">*</span></label><input id="sf-pw" type="password" required></div>
+    <div class="RCMFormField"><label for="sf-first">${L.first} <span class="requiredField">*</span></label><input id="sf-first" type="text" required></div>
+    <div class="RCMFormField"><label for="sf-last">${L.last} <span class="requiredField">*</span></label><input id="sf-last" type="text" required></div>
+    <div class="RCMFormField"><label for="sf-phone">${L.phone}<span class="requiredField">*</span></label><input id="sf-phone" type="tel" required></div>
+    <div class="RCMFormField"><label for="sf-city">${L.city}<span class="requiredField">*</span></label><input id="sf-city" type="text" required></div>
+  </form>
+  ${dialogScript}
+</body>
+</html>`;
+  };
+
+  const server = await createFixtureServer({
+    '/sf-en-confirmed': buildSuccessFactorsHtml({ lang: 'en', mode: 'quickapply-confirmed' }),
+    '/sf-es-confirmed': buildSuccessFactorsHtml({ lang: 'es', mode: 'quickapply-confirmed' }),
+    '/sf-en-unconfirmed': buildSuccessFactorsHtml({ lang: 'en', mode: 'selection-unconfirmed' }),
+    '/sf-en-rejected': buildSuccessFactorsHtml({ lang: 'en', mode: 'server-rejected' }),
+    '/sf-en-static': buildSuccessFactorsHtml({ lang: 'en', mode: 'static-sanitized' }),
+    '/sf-es-static': buildSuccessFactorsHtml({ lang: 'es', mode: 'static-sanitized' }),
+    '/sf-en-filled': buildSuccessFactorsHtml({ lang: 'en', mode: 'already-filled' })
+  });
+
+  const browser = await launchExtensionBrowser();
+  t.after(async () => {
+    await browser.close();
+    await server.close();
+  });
+  await seedStorage(browser);
+
+  // 1. Confirmed QuickApply upload (EN & ES): attaches only to Resume tile, leaves Cover Letter untouched, no missing CV in pendingRequired
+  for (const [slug, rxCv] of [
+    ['sf-en-confirmed', /Upload a Resume/i],
+    ['sf-es-confirmed', /Subir un curr[ií]culum/i]
+  ]) {
+    const run = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/${slug}`);
+    try {
+      const s = await browser.cdp.evaluate(
+        run.formSession,
+        `({
+          clicked: window.__clickedTiles,
+          dialogEvents: window.__dialogEvents,
+          resumeParam: document.getElementById('paramResumeFileName').value,
+          coverParam: document.getElementById('paramCoverLetterFileName').value,
+          resumeMark: document.getElementById('resume-tile').getAttribute('data-job-autofill-mark') || '',
+          coverMark: document.getElementById('cover-tile').getAttribute('data-job-autofill-mark') || '',
+          first: document.getElementById('sf-first').value,
+          last: document.getElementById('sf-last').value,
+          email: document.getElementById('sf-email').value,
+          pw: document.getElementById('sf-pw').value,
+          city: document.getElementById('sf-city').value
+        })`
+      );
+      assert.deepEqual(s.clicked, ['resume']);
+      assert.equal(s.dialogEvents.resumeChanges, 1);
+      assert.equal(s.dialogEvents.coverChanges, 0);
+      assert.equal(s.resumeParam, 'alex_garcia_cv.pdf');
+      assert.equal(s.coverParam, '');
+      assert.equal(s.resumeMark, 'filled');
+      assert.equal(s.coverMark, '');
+      assert.equal(s.first, 'Alex');
+      assert.equal(s.last, 'Garcia Lopez');
+      assert.equal(s.email, 'alex.garcia@example.com');
+      assert.equal(s.pw, '');
+      assert.equal(s.city, 'Madrid');
+      assert.equal(run.popupResult.cvStatus, 'uploaded');
+      assert.ok(!run.popupResult.pendingRequiredItems.some((txt) => rxCv.test(txt) || /\bCV\b|Curr[ií]culum/i.test(txt)));
+    } finally {
+      await run.cleanup();
+    }
+  }
+
+  // 2. Selection-only (dialog opens and selects file, but upload is NOT confirmed on tile): must NOT report uploaded, must flag CV as required
+  const unconfRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/sf-en-unconfirmed`);
+  try {
+    const s = await browser.cdp.evaluate(
+      unconfRun.formSession,
+      `({
+        clicked: window.__clickedTiles,
+        dialogEvents: window.__dialogEvents,
+        selectedFiles: document.getElementById('61:_file') ? Array.from(document.getElementById('61:_file').files).map(f => f.name) : [],
+        resumeMark: document.getElementById('resume-tile').getAttribute('data-job-autofill-mark') || '',
+        coverMark: document.getElementById('cover-tile').getAttribute('data-job-autofill-mark') || ''
+      })`
+    );
+    assert.deepEqual(s.clicked, ['resume']);
+    assert.equal(s.dialogEvents.resumeChanges, 1);
+    assert.equal(s.dialogEvents.coverChanges, 0);
+    assert.deepEqual(s.selectedFiles, ['alex_garcia_cv.pdf']);
+    assert.equal(s.resumeMark, 'pending');
+    assert.equal(s.coverMark, '');
+    assert.equal(unconfRun.popupResult.cvStatus, 'failed');
+    assert.match(unconfRun.popupResult.cvStatusText, /Upload a Resume/i);
+    assert.match(unconfRun.popupResult.cvStatusText, /selecciono|confirmar/i);
+    assert.ok(unconfRun.popupResult.pendingRequiredItems.some((txt) => /CV/i.test(txt) && /Upload a Resume/i.test(txt)));
+    assert.ok(!unconfRun.popupResult.pendingRequiredItems.some((txt) => /Cover Letter/i.test(txt)));
+  } finally {
+    await unconfRun.cleanup();
+  }
+
+  // 3. Server-rejected upload: flags failed upload, directs to "Upload a Resume", marks resume pending, leaves cover letter untouched
+  const rejRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/sf-en-rejected`);
+  try {
+    const s = await browser.cdp.evaluate(
+      rejRun.formSession,
+      `({
+        clicked: window.__clickedTiles,
+        resumeMark: document.getElementById('resume-tile').getAttribute('data-job-autofill-mark') || '',
+        coverMark: document.getElementById('cover-tile').getAttribute('data-job-autofill-mark') || ''
+      })`
+    );
+    assert.deepEqual(s.clicked, ['resume']);
+    assert.equal(s.resumeMark, 'pending');
+    assert.equal(s.coverMark, '');
+    assert.equal(rejRun.popupResult.cvStatus, 'failed');
+    assert.match(rejRun.popupResult.cvStatusText, /Upload a Resume/i);
+    assert.match(rejRun.popupResult.cvStatusText, /Server rejected/i);
+    assert.ok(rejRun.popupResult.pendingRequiredItems.some((txt) => /CV/i.test(txt) && /Upload a Resume/i.test(txt)));
+  } finally {
+    await rejRun.cleanup();
+  }
+
+  // 4. Static/sanitized DOM copy without dialog JS or glyphicon CSS (EN & ES): detects tile, flags missing required CV, directs to tile prompt
+  for (const [slug, rxControl, rxPrompt, rxCover] of [
+    ['sf-en-static', /\bCV\b/i, /Upload a Resume/i, /Cover Letter/i],
+    ['sf-es-static', /Curr[ií]culum/i, /Subir un curr[ií]culum/i, /Carta de presentaci[oó]n/i]
+  ]) {
+    const staticRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/${slug}`);
+    try {
+      const s = await browser.cdp.evaluate(
+        staticRun.formSession,
+        `({
+          clicked: window.__clickedTiles,
+          resumeMark: document.getElementById('resume-tile').getAttribute('data-job-autofill-mark') || '',
+          coverMark: document.getElementById('cover-tile').getAttribute('data-job-autofill-mark') || ''
+        })`
+      );
+      assert.deepEqual(s.clicked, ['resume']);
+      assert.equal(s.resumeMark, 'pending');
+      assert.equal(s.coverMark, '');
+      assert.equal(staticRun.popupResult.cvStatus, 'failed');
+      assert.match(staticRun.popupResult.cvStatusText, rxPrompt);
+      assert.match(staticRun.popupResult.cvStatusText, /manualmente/i);
+      assert.ok(staticRun.popupResult.pendingRequiredItems.some((txt) => rxControl.test(txt) && rxPrompt.test(txt)));
+      assert.ok(!staticRun.popupResult.pendingRequiredItems.some((txt) => rxCover.test(txt)));
+    } finally {
+      await staticRun.cleanup();
+    }
+  }
+
+  // 5. Skipped CV upload on SuccessFactors still flags the required resume tile and leaves cover letter untouched
+  const skipRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/sf-en-confirmed`, {
+    selectCvValue: '__skip__'
+  });
+  try {
+    const s = await browser.cdp.evaluate(
+      skipRun.formSession,
+      `({
+        clicked: window.__clickedTiles,
+        resumeMark: document.getElementById('resume-tile').getAttribute('data-job-autofill-mark') || '',
+        coverMark: document.getElementById('cover-tile').getAttribute('data-job-autofill-mark') || ''
+      })`
+    );
+    assert.deepEqual(s.clicked, []);
+    assert.equal(s.resumeMark, 'pending');
+    assert.equal(s.coverMark, '');
+    assert.equal(skipRun.popupResult.cvStatus, '');
+    assert.ok(skipRun.popupResult.pendingRequiredItems.some((txt) => /CV/i.test(txt) && /Upload a Resume/i.test(txt)));
+    assert.ok(!skipRun.popupResult.pendingRequiredItems.some((txt) => /Cover Letter/i.test(txt)));
+  } finally {
+    await skipRun.cleanup();
+  }
+
+  // 6. Already-uploaded SuccessFactors resume tile is detected as already_filled and omitted from pendingRequired
+  const filledRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/sf-en-filled`);
+  try {
+    const s = await browser.cdp.evaluate(
+      filledRun.formSession,
+      `({
+        clicked: window.__clickedTiles,
+        coverMark: document.getElementById('cover-tile').getAttribute('data-job-autofill-mark') || ''
+      })`
+    );
+    assert.deepEqual(s.clicked, []);
+    assert.equal(s.coverMark, '');
+    assert.equal(filledRun.popupResult.cvStatus, 'already_filled');
+    assert.ok(!filledRun.popupResult.pendingRequiredItems.some((txt) => /\bCV\b|Upload a Resume/i.test(txt)));
+  } finally {
+    await filledRun.cleanup();
+  }
+});

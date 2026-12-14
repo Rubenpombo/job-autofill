@@ -173,10 +173,19 @@
       missing_payload: 'No se pudo cargar el archivo de CV configurado.'
     };
     let detail = reasonMap[info.reason] || 'Error al adjuntar el CV.';
-    if (info.reason === 'manual_upload_control') {
+    const customUploadReasons = new Set(['manual_upload_control', 'upload_unconfirmed', 'upload_timeout', 'upload_rejected']);
+    if (customUploadReasons.has(info.reason)) {
       const controlName = info.controlLabel ? escapeHtml(info.controlLabel) : 'Resume / CV';
       const btnName = info.buttonLabel ? ` &gt; ${escapeHtml(info.buttonLabel)}` : '';
-      detail = `Este formulario usa un boton personalizado (${controlName}${btnName}). Adjuntalo manualmente en el control marcado.`;
+      const targetHint = info.buttonLabel ? escapeHtml(info.buttonLabel) : controlName;
+      if (info.reason === 'manual_upload_control') {
+        detail = `Este formulario usa un boton personalizado (${controlName}${btnName}). Adjuntalo manualmente en "${targetHint}".`;
+      } else if (info.reason === 'upload_rejected') {
+        const errNote = info.error ? ` (${escapeHtml(info.error)})` : '';
+        detail = `El formulario rechazo o no confirmo la subida en (${controlName}${btnName})${errNote}. Adjuntalo manualmente en "${targetHint}".`;
+      } else {
+        detail = `Se selecciono el archivo en (${controlName}${btnName}), pero no se pudo confirmar la subida. Verifica o adjuntalo manualmente en "${targetHint}".`;
+      }
     } else if (info.error && !reasonMap[info.reason]) {
       detail = `Error al adjuntar el CV: ${escapeHtml(info.error)}`;
     }

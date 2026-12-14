@@ -396,7 +396,13 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
             }
             if (r && r.alreadyHasFile) {
               alreadyFilledResult = r;
-            } else if (r && r.reason === 'manual_upload_control') {
+            } else if (
+              r &&
+              (r.reason === 'manual_upload_control' ||
+                r.reason === 'upload_unconfirmed' ||
+                r.reason === 'upload_rejected' ||
+                r.reason === 'upload_timeout')
+            ) {
               if (!manualControlResult) manualControlResult = r;
             } else if (r && (r.reason === 'upload_exception' || r.reason === 'assign_failed' || r.reason === 'missing_payload' || r.reason === 'upload_fn_missing')) {
               if (!frameError) {
@@ -438,10 +444,11 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
               attempted: true,
               status: 'failed',
               filename: filePayload.filename,
-              reason: 'manual_upload_control',
+              reason: manualControlResult.reason || 'manual_upload_control',
+              selectedOnly: Boolean(manualControlResult.selectedOnly),
               controlLabel: manualControlResult.controlLabel || '',
               buttonLabel: manualControlResult.buttonLabel || '',
-              error: ''
+              error: manualControlResult.error || ''
             };
           } else if (sawNoResumeInput) {
             cvUpload = {
