@@ -368,7 +368,7 @@
         const parent = curr.parentElement;
         if (countFormControls(parent) === 1) {
           const ownText = getCleanNodeText(parent, el);
-          if (ownText && ownText.length <= 200) {
+          if (ownText && ownText.length <= 400) {
             parts.push(ownText);
             break;
           }
@@ -378,14 +378,14 @@
           while (sib) {
             if (sib.nodeType === 3) {
               const txt = (sib.nodeValue || '').trim().replace(/\s+/g, ' ');
-              if (txt && txt.length <= 200) {
+              if (txt && txt.length <= 400) {
                 parts.push(txt);
                 break;
               }
             } else if (sib.nodeType === 1) {
               if (hasFormControls(sib) || sib.tagName === 'INPUT') break;
               const txt = getCleanNodeText(sib, null);
-              if (txt && txt.length <= 200) {
+              if (txt && txt.length <= 400) {
                 parts.push(txt);
                 break;
               }
@@ -1041,23 +1041,23 @@
           : [resolved.value];
         matches = engine.pickMatchingOptions(opts, list);
       }
-      if (!matches.length) return false;
+      if (!matches.length) return { ok: false, isSubstitution: false, matchedText: '' };
       for (const m of matches) {
         if (m.el) m.el.selected = true;
       }
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       el.dispatchEvent(new Event('blur', { bubbles: true }));
-      return true;
+      return {
+        ok: true,
+        isSubstitution: false,
+        matchedText: matches.map((m) => m.text || m.value).filter(Boolean).join(', ')
+      };
     }
 
-    const candidates = resolved.optionCandidates;
-    const fallbackValue = resolved.value;
-    const list = candidates && candidates.length ? candidates : [fallbackValue];
-    const match = typeof engine.pickOptionForResolved === 'function'
-      ? engine.pickOptionForResolved(opts, resolved)
-      : engine.pickBestOption(opts, list);
-    if (!match) return false;
+    const matchRes = pickOptionMatchWithMeta(opts, resolved, engine);
+    const match = matchRes && matchRes.match;
+    if (!match) return { ok: false, isSubstitution: false, matchedText: '' };
 
     const descriptor = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value');
     if (descriptor && typeof descriptor.set === 'function') {
@@ -1068,7 +1068,11 @@
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
     el.dispatchEvent(new Event('blur', { bubbles: true }));
-    return true;
+    return {
+      ok: true,
+      isSubstitution: Boolean(matchRes.isSubstitution),
+      matchedText: String(match.text || match.value || '').trim()
+    };
   }
 
   function isSelectFilled(el) {
@@ -1282,7 +1286,9 @@
     const candidates = resolved.optionCandidates;
     const fallbackValue = resolved.value;
     const list = candidates && candidates.length ? candidates : [fallbackValue];
-    if (!list.filter(Boolean).length && !resolved.optionGroups) return false;
+    if (!list.filter(Boolean).length && !resolved.optionGroups) {
+      return { ok: false, isSubstitution: false, matchedText: '' };
+    }
 
     let optionNodes = await openCustomSelect(el);
 
@@ -1302,21 +1308,24 @@
           }
         }
         el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
-        return true;
+        return {
+          ok: true,
+          isSubstitution: false,
+          matchedText: matches.map((m) => m.text || m.value).filter(Boolean).join(', ')
+        };
       }
     }
 
-    const pickSingleMatch = (opts) =>
-      typeof engine.pickOptionForResolved === 'function'
-        ? engine.pickOptionForResolved(opts, resolved)
-        : engine.pickBestOption(opts, list);
+    const pickSingleMatchWithMeta = (opts) => pickOptionMatchWithMeta(opts, resolved, engine);
 
-    let match = optionNodes.length > 0 ? pickSingleMatch(mapOptionNodes(optionNodes)) : null;
+    let matchRes = optionNodes.length > 0
+      ? pickSingleMatchWithMeta(mapOptionNodes(optionNodes))
+      : { match: null, isSubstitution: false };
 
     // Fallback for searchable / virtualized / async comboboxes (React-Select, Greenhouse, Workday, Select2)
     let searchInput = null;
     let typedSearch = false;
-    if (!match) {
+    if (!matchRes.match) {
       if (el.tagName.toLowerCase() === 'input' && !el.readOnly) {
         searchInput = el;
       } else {
@@ -1332,10 +1341,12 @@
       }
 
       if (searchInput) {
-        const rawTerms = Array.isArray(resolved.searchTerms) && resolved.searchTerms.length
-          ? resolved.searchTerms
-          : list;
-        const searchTerms = Array.from(new Set(rawTerms.map((c) => String(c || '').trim()).filter((c) => c.length >= 2))).slice(0, 4);
+        const hasExplicitSearchTerms = Array.isArray(resolved.searchTerms) && resolved.searchTerms.length > 0;
+        const rawTerms = hasExplicitSearchTerms ? resolved.searchTerms : list;
+        const maxTerms = hasExplicitSearchTerms ? 5 : 4;
+        const searchTerms = Array.from(
+          new Set(rawTerms.map((c) => String(c || '').trim()).filter((c) => c.length >= 2))
+        ).slice(0, maxTerms);
         for (const term of searchTerms) {
           searchInput.focus();
           setInputValueKeepFocus(searchInput, term);
@@ -1344,32 +1355,37 @@
             await sleep(140);
             optionNodes = findVisibleCustomOptions(el);
             if (optionNodes.length > 0) {
-              match = pickSingleMatch(mapOptionNodes(optionNodes));
-              if (match) break;
+              matchRes = pickSingleMatchWithMeta(mapOptionNodes(optionNodes));
+              if (matchRes.match) break;
               if (!isDropdownLoading(el) && waitIdx >= 2) break;
             } else if (!isDropdownLoading(el) && waitIdx >= 3) {
               break;
             }
           }
-          if (match) break;
+          if (matchRes.match) break;
         }
       }
     }
 
+    const match = matchRes && matchRes.match;
     if (match && match.el) {
       if (typeof match.el.scrollIntoView === 'function') {
         match.el.scrollIntoView({ block: 'nearest' });
       }
       clickLikeUser(match.el);
       await sleep(80);
-      return true;
+      return {
+        ok: true,
+        isSubstitution: Boolean(matchRes.isSubstitution),
+        matchedText: String(match.text || match.value || '').trim()
+      };
     }
 
     if (typedSearch && searchInput) {
       setInputValueKeepFocus(searchInput, '');
     }
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
-    return false;
+    return { ok: false, isSubstitution: false, matchedText: '' };
   }
 
   function getMarkTarget(el) {
@@ -1561,6 +1577,55 @@
     return false;
   }
 
+  function hasVisibleRequiredAsterisk(node, excludeEl) {
+    if (!node) return false;
+    const visit = (curr) => {
+      if (!curr) return false;
+      if (excludeEl && curr === excludeEl) return false;
+      if (curr.nodeType === 3) {
+        return REQUIRED_ASTERISK_RX.test(curr.nodeValue || '');
+      }
+      if (curr.nodeType !== 1) return false;
+      const tag = (curr.tagName || '').toUpperCase();
+      if (tag === 'SCRIPT' || tag === 'STYLE') return false;
+      if (isSfElementHidden(curr)) return false;
+      const style = window.getComputedStyle(curr);
+      if (style.opacity === '0') return false;
+      if (hasRequiredPseudoAsterisk(curr)) return true;
+      for (let child = curr.firstChild; child; child = child.nextSibling) {
+        if (visit(child)) return true;
+      }
+      return false;
+    };
+    return visit(node);
+  }
+
+  function getDirectLabelElements(el) {
+    const nodes = [];
+    const seen = new Set();
+    const pushNode = (n) => {
+      if (n && !seen.has(n)) {
+        seen.add(n);
+        nodes.push(n);
+      }
+    };
+    if (el && el.id) {
+      const root = typeof el.getRootNode === 'function' ? el.getRootNode() : document;
+      const sel = `label[for="${CSS.escape(el.id)}"]`;
+      const explicit = (root && typeof root.querySelector === 'function' ? root.querySelector(sel) : null) || document.querySelector(sel);
+      pushNode(explicit);
+    }
+    if (el && typeof el.closest === 'function') {
+      pushNode(el.closest('label'));
+    }
+    const labelledIds = el ? (el.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean) : [];
+    for (const id of labelledIds) {
+      const target = findElementById(id, el);
+      if (target && target !== el) pushNode(target);
+    }
+    return nodes;
+  }
+
   function hasRequiredWrapperIndicator(anchorEl, ownElements) {
     if (!anchorEl) return false;
     const own = Array.isArray(ownElements) && ownElements.length > 0 ? ownElements : [anchorEl];
@@ -1578,17 +1643,29 @@
       }
       const promptNodes = curr.querySelectorAll(
         '.application-label .required, legend .required, .question-title .required, ' +
+        '.required, .requiredField, .mandatory, .obligatorio, .obligatoria, .rcmFormFieldLabel, ' +
         '.label, label, legend, .question-title, .application-label, ' +
         '[data-automation-id*="label"], [class*="label" i], [aria-required="true"], [data-required="true"]'
       );
       for (const node of promptNodes) {
-        if (!isElementVisible(node, true)) continue;
+        if (isSfElementHidden(node)) continue;
+        const style = window.getComputedStyle(node);
+        if (style.opacity === '0') continue;
+        const isReqClassNode = hasRequiredClass(node);
+        if (
+          node.getAttribute('aria-hidden') === 'true' &&
+          !isReqClassNode &&
+          !REQUIRED_ASTERISK_RX.test(node.textContent || '')
+        ) {
+          continue;
+        }
         if (isOptionLabelNode(node, own)) continue;
         if (
-          hasRequiredClass(node) ||
+          isReqClassNode ||
           node.getAttribute('aria-required') === 'true' ||
           node.getAttribute('data-required') === 'true' ||
-          hasRequiredPseudoAsterisk(node)
+          hasRequiredPseudoAsterisk(node) ||
+          (!node.contains(anchorEl) && !hasFormControls(node) && hasVisibleRequiredAsterisk(node, null))
         ) {
           return true;
         }
@@ -1614,11 +1691,27 @@
 
   function isRequiredField(el, meta) {
     if (!el) return false;
-    if (el.required || el.getAttribute('aria-required') === 'true') return true;
-    const lbl = extractLabelText(el);
-    if (REQUIRED_ASTERISK_RX.test(lbl)) return true;
-    if (meta && (REQUIRED_ASTERISK_RX.test(meta.label || '') || REQUIRED_ASTERISK_RX.test(meta.groupLabel || ''))) {
+    if (el.required || el.getAttribute('aria-required') === 'true' || el.getAttribute('data-required') === 'true') {
       return true;
+    }
+    const directLabels = getDirectLabelElements(el);
+    if (directLabels.length > 0) {
+      if (directLabels.some((lblEl) => hasVisibleRequiredAsterisk(lblEl, el))) {
+        return true;
+      }
+      if (
+        REQUIRED_ASTERISK_RX.test(el.getAttribute('aria-label') || '') ||
+        REQUIRED_ASTERISK_RX.test(el.getAttribute('placeholder') || '') ||
+        (meta && REQUIRED_ASTERISK_RX.test(meta.groupLabel || ''))
+      ) {
+        return true;
+      }
+    } else {
+      const lbl = extractLabelText(el);
+      if (REQUIRED_ASTERISK_RX.test(lbl)) return true;
+      if (meta && (REQUIRED_ASTERISK_RX.test(meta.label || '') || REQUIRED_ASTERISK_RX.test(meta.groupLabel || ''))) {
+        return true;
+      }
     }
     if (hasRequiredWrapperIndicator(el, [el])) {
       return true;
@@ -1630,10 +1723,76 @@
       if (container.getAttribute('aria-required') === 'true' || container.getAttribute('data-required') === 'true') {
         return true;
       }
-      const reqBadge = container.querySelector('.application-label .required, legend .required, .question-title .required');
-      if (reqBadge && isElementVisible(reqBadge, true)) return true;
+      const reqBadge = container.querySelector('.application-label .required, .application-label .requiredField, legend .required, .question-title .required');
+      if (reqBadge && !isSfElementHidden(reqBadge) && window.getComputedStyle(reqBadge).opacity !== '0') {
+        return true;
+      }
     }
     return false;
+  }
+
+  function formatSubstitutionReviewLabel(meta, matchedText) {
+    const base = formatPendingLabel(meta, 'Campo para revisar');
+    const cleanMatch = String(matchedText || '').replace(/\s+/g, ' ').trim();
+    return cleanMatch ? `${base} (seleccionado: ${cleanMatch} - revisar)` : base;
+  }
+
+  function formatPrecheckedMarketingReviewLabel(meta, stateText) {
+    const base = formatPendingLabel(meta, 'Opt-in de marketing para revisar');
+    const cleanState = String(stateText || 'marcada').replace(/\s+/g, ' ').trim();
+    return `${base} (estado: ${cleanState} - revisar)`;
+  }
+
+  function isAffirmativeOptInText(text, engine) {
+    const norm = engine && typeof engine.normalizeText === 'function'
+      ? engine.normalizeText(text)
+      : String(text || '').trim().toLowerCase();
+    if (!norm) return false;
+    if (/\b(no|not|never|opt[\s-]?out|unsubscribe|decline|do not|dont|rechazar|no acepto|no quiero|dar de baja)\b/.test(norm)) {
+      return false;
+    }
+    return /\b(yes|si|opt[\s-]?in|subscribe|agree|accept|consent|true|acepto|consiento|suscribir|quiero|recibir)\b/.test(norm);
+  }
+
+  function maybeFlagPrecheckedMarketingChoice(meta, isRequired, targetEl, stateText, pendingReview, engine) {
+    if (!meta || isRequired) return false;
+    if (typeof engine.isMarketingOptInField !== 'function' || !engine.isMarketingOptInField(meta)) {
+      return false;
+    }
+    if (!isAffirmativeOptInText(stateText, engine)) return false;
+    markElement(targetEl, 'review');
+    pendingReview.push(formatPrecheckedMarketingReviewLabel(meta, stateText));
+    return true;
+  }
+
+  function isStandaloneCheckboxRequired(el) {
+    if (!el) return false;
+    if (el.required || el.getAttribute('aria-required') === 'true' || el.getAttribute('data-required') === 'true') {
+      return true;
+    }
+    const directLabels = getDirectLabelElements(el);
+    if (directLabels.some((lblEl) => hasVisibleRequiredAsterisk(lblEl, el))) {
+      return true;
+    }
+    if (REQUIRED_ASTERISK_RX.test(el.getAttribute('aria-label') || '')) {
+      return true;
+    }
+    if (directLabels.length === 0 && REQUIRED_ASTERISK_RX.test(extractLabelText(el))) {
+      return true;
+    }
+    return hasRequiredWrapperIndicator(el, [el]);
+  }
+
+  function isUnmatchedReferralMeta(fieldKind, resolved) {
+    return (
+      fieldKind === 'referralSource' &&
+      Boolean(
+        resolved &&
+          (resolved.value ||
+            (Array.isArray(resolved.optionCandidates) && resolved.optionCandidates.length > 0) ||
+            (Array.isArray(resolved.fallbackOptionCandidates) && resolved.fallbackOptionCandidates.length > 0))
+      )
+    );
   }
 
   function formatPendingLabel(meta, fallback) {
@@ -1851,14 +2010,21 @@
     return false;
   }
 
-  function pickOptionMatch(optionsList, resolved, engine) {
+  function pickOptionMatchWithMeta(optionsList, resolved, engine) {
+    if (typeof engine.pickOptionForResolvedWithMeta === 'function') {
+      return engine.pickOptionForResolvedWithMeta(optionsList, resolved);
+    }
     if (typeof engine.pickOptionForResolved === 'function') {
-      return engine.pickOptionForResolved(optionsList, resolved);
+      return { match: engine.pickOptionForResolved(optionsList, resolved), isSubstitution: false };
     }
     const candidates = resolved.optionCandidates && resolved.optionCandidates.length
       ? resolved.optionCandidates
       : [resolved.value];
-    return engine.pickBestOption(optionsList, candidates);
+    return { match: engine.pickBestOption(optionsList, candidates), isSubstitution: false };
+  }
+
+  function pickOptionMatch(optionsList, resolved, engine) {
+    return pickOptionMatchWithMeta(optionsList, resolved, engine).match;
   }
 
   function collectCustomChoiceGroups(claimedElements, engine, profile, opts, sectionIdMap) {
@@ -2302,6 +2468,114 @@
     }
   }
 
+  function reconcileNewlyRequiredEmptyControls(
+    engine,
+    sectionIdMap,
+    handledEmptyRequiredEls,
+    handledGroupMemberEls,
+    deferredOptionalChoiceGroups,
+    pendingRequired
+  ) {
+    for (const entry of deferredOptionalChoiceGroups || []) {
+      const item = entry.item;
+      const opts = item.optionEls || item.checkboxes || [];
+      if (opts.some((o) => handledEmptyRequiredEls.has(o))) continue;
+      const isSelected =
+        item.kindType === 'checkboxGroup'
+          ? opts.some((c) => c.checked)
+          : opts.some((o) => isChoiceOptionSelected(o));
+      if (!isSelected && isRequiredChoiceGroup(item)) {
+        markElement(entry.pendingEl, 'pending');
+        for (const o of opts) handledEmptyRequiredEls.add(o);
+        pendingRequired.push(formatPendingLabel(item.meta, entry.fallbackLabel));
+      }
+    }
+
+    const currentInputs = querySelectorAllDeep(document, FORM_CONTROL_SELECTOR)
+      .filter((el) => isControlAvailable(el));
+    const radioGroups = new Map();
+
+    for (const el of currentInputs) {
+      const tag = el.tagName.toLowerCase();
+      const type = (el.type || '').toLowerCase();
+
+      if (tag === 'input' && type === 'radio') {
+        let groupKey;
+        if (el.name) {
+          const formScope = el.form ? Array.prototype.indexOf.call(document.forms, el.form) : -1;
+          groupKey = `form:${formScope}:name:${el.name}`;
+        } else {
+          groupKey = getOptionGroupContainer(el) || el;
+        }
+        if (!radioGroups.has(groupKey)) radioGroups.set(groupKey, []);
+        radioGroups.get(groupKey).push(el);
+        continue;
+      }
+
+      if (handledEmptyRequiredEls.has(el)) continue;
+      if (tag === 'input' && type === 'checkbox' && handledGroupMemberEls.has(el)) continue;
+
+      const isCustomSelect = isCustomSelectControl(el);
+      if (tag === 'input' && !isCustomSelect) {
+        const parentCombo = el.closest('[role="combobox"], [aria-haspopup="listbox"]');
+        if (parentCombo && parentCombo !== el && isElementVisible(parentCombo, true)) {
+          continue;
+        }
+      }
+
+      let isEmpty = false;
+      let fallbackLabel = 'Campo obligatorio';
+      let markTargetEl = el;
+      if (tag === 'input' && type === 'checkbox') {
+        isEmpty = !el.checked;
+        fallbackLabel = 'Casilla obligatoria';
+        markTargetEl = getChoiceProxyElement(el) || el;
+      } else if (isCustomSelect) {
+        isEmpty = looksLikePlaceholderText(getCustomSelectText(el), extractLabelText(el), engine);
+        fallbackLabel = 'Desplegable obligatorio';
+      } else if (tag === 'select') {
+        isEmpty = !isSelectFilled(el);
+        fallbackLabel = 'Selector obligatorio';
+      } else {
+        isEmpty = !(el.value || '').trim();
+      }
+      if (!isEmpty) continue;
+
+      const freshMeta = makeStandardDescriptor(el, tag, type, isCustomSelect, sectionIdMap, engine).meta;
+      if (!isRequiredField(el, freshMeta)) continue;
+
+      markElement(markTargetEl, 'pending');
+      handledEmptyRequiredEls.add(el);
+      pendingRequired.push(formatPendingLabel(freshMeta, fallbackLabel));
+    }
+
+    for (const radios of radioGroups.values()) {
+      if (radios.some((r) => handledEmptyRequiredEls.has(r) || r.checked)) continue;
+      const first = radios[0];
+      const containerEl = findLowestCommonAncestor(radios) || first.parentElement;
+      const groupItem = {
+        kindType: 'radioGroup',
+        el: first,
+        containerEl,
+        radios,
+        optionEls: radios,
+        meta: buildChoiceGroupMeta(radios, false, sectionIdMap)
+      };
+      if (!isRequiredChoiceGroup(groupItem)) continue;
+
+      const groupContainer =
+        containerEl &&
+        isElementVisible(containerEl, true) &&
+        !containsOtherFormControls(containerEl, radios)
+          ? containerEl
+          : null;
+      const pendingEl = groupContainer || getChoiceProxyElement(first) || first;
+      markElement(pendingEl, 'pending');
+      for (const r of radios) handledEmptyRequiredEls.add(r);
+      pendingRequired.push(formatPendingLabel(groupItem.meta, 'Radio obligatorio'));
+    }
+  }
+
   async function runAutofill(profile, options) {
     const engine = globalThis.JobAutofillEngine;
     const opts = Object.assign({ overwrite: false, phoneFormatOverride: '' }, options || {});
@@ -2399,7 +2673,8 @@
           return (
             singleKind === 'privacyConsent' ||
             singleKind === 'languageFluentCheck' ||
-            (typeof engine.isDeclarationField === 'function' && engine.isDeclarationField(boxMeta))
+            (typeof engine.isDeclarationField === 'function' && engine.isDeclarationField(boxMeta)) ||
+            (typeof engine.isMarketingOptInField === 'function' && engine.isMarketingOptInField(boxMeta))
           );
         });
         if (!hasInterveningControls && !hasStandaloneBooleanBox) {
@@ -2501,10 +2776,24 @@
     let filled = 0;
     let corrected = 0;
     let skipped = 0;
+    let didMutateChoiceOrSelect = false;
     const pendingRequired = [];
     const pendingReview = [];
+    const handledEmptyRequiredEls = new Set();
+    const handledGroupMemberEls = new Set();
+    const deferredOptionalChoiceGroups = [];
     const isDeclarationMeta = (meta) =>
       Boolean(meta && typeof engine.isDeclarationField === 'function' && engine.isDeclarationField(meta));
+    const isMarketingOptInMeta = (meta) =>
+      Boolean(meta && typeof engine.isMarketingOptInField === 'function' && engine.isMarketingOptInField(meta));
+    const hasOptionCandidates = (res) =>
+      Boolean(
+        res &&
+          (res.value ||
+            res.optionGroups ||
+            (res.optionCandidates && res.optionCandidates.length) ||
+            (res.fallbackOptionCandidates && res.fallbackOptionCandidates.length))
+      );
 
     for (let i = 0; i < descriptors.length; i++) {
       const item = descriptors[i];
@@ -2514,21 +2803,41 @@
         : null;
 
       if (item.kindType === 'radioGroup') {
-        const alreadyChecked = item.radios.some((r) => r.checked);
-        if (alreadyChecked && !opts.overwrite) {
+        for (const r of item.radios) handledGroupMemberEls.add(r);
+        const checkedRadio = item.radios.find((r) => r.checked);
+        const alreadyChecked = Boolean(checkedRadio);
+        if (alreadyChecked && (!opts.overwrite || !hasOptionCandidates(resolved))) {
+          if (checkedRadio) {
+            const stateText = getOptionTextForElement(checkedRadio) || checkedRadio.value || 'marcada';
+            maybeFlagPrecheckedMarketingChoice(
+              item.meta,
+              isRequiredChoiceGroup(item),
+              getChoiceProxyElement(checkedRadio) || checkedRadio,
+              stateText,
+              pendingReview,
+              engine
+            );
+          }
           skipped++;
           continue;
         }
-        if (resolved && (resolved.value || resolved.optionGroups || (resolved.optionCandidates && resolved.optionCandidates.length) || (resolved.fallbackOptionCandidates && resolved.fallbackOptionCandidates.length))) {
+        if (hasOptionCandidates(resolved)) {
           const radioOpts = item.radios.map((r) => ({
             el: r,
             value: r.value,
             text: getOptionTextForElement(r) || r.value
           }));
-          const match = pickOptionMatch(radioOpts, resolved, engine);
+          const matchRes = pickOptionMatchWithMeta(radioOpts, resolved, engine);
+          const match = matchRes && matchRes.match;
           if (match && match.el) {
             const visualEl = selectChoiceInput(match.el, true);
-            markElement(visualEl, 'filled');
+            didMutateChoiceOrSelect = true;
+            if (matchRes.isSubstitution) {
+              markElement(visualEl, 'review');
+              pendingReview.push(formatSubstitutionReviewLabel(item.meta, match.text || match.value));
+            } else {
+              markElement(visualEl, 'filled');
+            }
             filled++;
             continue;
           }
@@ -2543,22 +2852,26 @@
           const pendingEl = groupContainer || getChoiceProxyElement(item.el) || item.el;
           if (isRequiredChoiceGroup(item)) {
             markElement(pendingEl, 'pending');
+            for (const r of item.radios) handledEmptyRequiredEls.add(r);
             pendingRequired.push(formatPendingLabel(item.meta, 'Radio obligatorio'));
-          } else if (isDeclarationMeta(item.meta)) {
+          } else if (isDeclarationMeta(item.meta) || isUnmatchedReferralMeta(fieldKind, resolved)) {
             markElement(pendingEl, 'review');
-            pendingReview.push(formatPendingLabel(item.meta, 'Declaracion para revisar'));
+            pendingReview.push(
+              formatPendingLabel(item.meta, isDeclarationMeta(item.meta) ? 'Declaracion para revisar' : 'Campo para revisar')
+            );
           }
         }
         continue;
       }
 
       if (item.kindType === 'checkboxGroup') {
+        for (const c of item.checkboxes) handledGroupMemberEls.add(c);
         const alreadyChecked = item.checkboxes.some((c) => c.checked);
         if (alreadyChecked && !opts.overwrite) {
           skipped++;
           continue;
         }
-        if (resolved && (resolved.value || resolved.optionGroups || (resolved.optionCandidates && resolved.optionCandidates.length) || (resolved.fallbackOptionCandidates && resolved.fallbackOptionCandidates.length))) {
+        if (hasOptionCandidates(resolved)) {
           const boxOpts = item.checkboxes.map((c) => ({
             el: c,
             value: c.value,
@@ -2566,6 +2879,7 @@
           }));
           const isMulti = MULTI_SELECT_CHOICE_KINDS.has(fieldKind);
           let matches = [];
+          let isSubstitution = false;
           if (isMulti) {
             matches =
               resolved.optionGroups && typeof engine.pickOptionsFromGroups === 'function'
@@ -2575,8 +2889,11 @@
                     resolved.optionCandidates || [resolved.value]
                   );
           } else {
-            const single = pickOptionMatch(boxOpts, resolved, engine);
-            if (single) matches = [single];
+            const singleRes = pickOptionMatchWithMeta(boxOpts, resolved, engine);
+            if (singleRes && singleRes.match) {
+              matches = [singleRes.match];
+              isSubstitution = Boolean(singleRes.isSubstitution);
+            }
           }
           if (matches.length > 0) {
             const matchedEls = new Set(matches.map((m) => m.el));
@@ -2589,7 +2906,13 @@
             }
             for (const match of matches) {
               const visualEl = selectChoiceInput(match.el, true);
-              markElement(visualEl, 'filled');
+              markElement(visualEl, isSubstitution ? 'review' : 'filled');
+            }
+            didMutateChoiceOrSelect = true;
+            if (isSubstitution) {
+              pendingReview.push(
+                formatSubstitutionReviewLabel(item.meta, matches.map((m) => m.text || m.value).filter(Boolean).join(', '))
+              );
             }
             filled++;
             continue;
@@ -2599,22 +2922,41 @@
           const pendingEl = getChoiceProxyElement(item.el) || item.containerEl || item.el;
           if (isRequiredChoiceGroup(item)) {
             markElement(pendingEl, 'pending');
+            for (const c of item.checkboxes) handledEmptyRequiredEls.add(c);
             pendingRequired.push(formatPendingLabel(item.meta, 'Casillas obligatorias'));
-          } else if (isDeclarationMeta(item.meta)) {
-            markElement(pendingEl, 'review');
-            pendingReview.push(formatPendingLabel(item.meta, 'Declaracion para revisar'));
+          } else {
+            deferredOptionalChoiceGroups.push({ item, pendingEl, fallbackLabel: 'Casillas obligatorias' });
+            if (isDeclarationMeta(item.meta) || isUnmatchedReferralMeta(fieldKind, resolved)) {
+              markElement(pendingEl, 'review');
+              pendingReview.push(
+                formatPendingLabel(item.meta, isDeclarationMeta(item.meta) ? 'Declaracion para revisar' : 'Campo para revisar')
+              );
+            }
           }
         }
         continue;
       }
 
       if (item.kindType === 'choiceGroup') {
-        const alreadySelected = item.optionEls.some((o) => isChoiceOptionSelected(o));
-        if (alreadySelected && !opts.overwrite) {
+        for (const o of item.optionEls) handledGroupMemberEls.add(o);
+        const selectedOpt = item.optionEls.find((o) => isChoiceOptionSelected(o));
+        const alreadySelected = Boolean(selectedOpt);
+        if (alreadySelected && (!opts.overwrite || !hasOptionCandidates(resolved))) {
+          if (selectedOpt) {
+            const stateText = getOptionTextForElement(selectedOpt) || getOptionValueForElement(selectedOpt) || 'marcada';
+            maybeFlagPrecheckedMarketingChoice(
+              item.meta,
+              isRequiredChoiceGroup(item),
+              selectedOpt,
+              stateText,
+              pendingReview,
+              engine
+            );
+          }
           skipped++;
           continue;
         }
-        if (resolved && (resolved.value || resolved.optionGroups || (resolved.optionCandidates && resolved.optionCandidates.length) || (resolved.fallbackOptionCandidates && resolved.fallbackOptionCandidates.length))) {
+        if (hasOptionCandidates(resolved)) {
           const choiceOpts = item.optionEls.map((o) => ({
             el: o,
             value: getOptionValueForElement(o),
@@ -2635,28 +2977,44 @@
                 }
                 markElement(m.el, 'filled');
               }
+              didMutateChoiceOrSelect = true;
               filled++;
               continue;
             }
           } else {
-            const match = pickOptionMatch(choiceOpts, resolved, engine);
+            const matchRes = pickOptionMatchWithMeta(choiceOpts, resolved, engine);
+            const match = matchRes && matchRes.match;
             if (match && match.el) {
               if (!isChoiceOptionSelected(match.el)) {
                 clickLikeUser(match.el);
               }
-              markElement(match.el, 'filled');
+              didMutateChoiceOrSelect = true;
+              if (matchRes.isSubstitution) {
+                markElement(match.el, 'review');
+                pendingReview.push(formatSubstitutionReviewLabel(item.meta, match.text || match.value));
+              } else {
+                markElement(match.el, 'filled');
+              }
               filled++;
               continue;
             }
           }
         }
         if (!alreadySelected) {
+          const pendingEl = item.containerEl || item.el;
           if (isRequiredChoiceGroup(item)) {
-            markElement(item.containerEl || item.el, 'pending');
+            markElement(pendingEl, 'pending');
+            for (const o of item.optionEls) handledEmptyRequiredEls.add(o);
+            if (item.containerEl) handledEmptyRequiredEls.add(item.containerEl);
             pendingRequired.push(formatPendingLabel(item.meta, 'Seleccion obligatoria'));
-          } else if (isDeclarationMeta(item.meta)) {
-            markElement(item.containerEl || item.el, 'review');
-            pendingReview.push(formatPendingLabel(item.meta, 'Declaracion para revisar'));
+          } else {
+            deferredOptionalChoiceGroups.push({ item, pendingEl, fallbackLabel: 'Seleccion obligatoria' });
+            if (isDeclarationMeta(item.meta) || isUnmatchedReferralMeta(fieldKind, resolved)) {
+              markElement(pendingEl, 'review');
+              pendingReview.push(
+                formatPendingLabel(item.meta, isDeclarationMeta(item.meta) ? 'Declaracion para revisar' : 'Campo para revisar')
+              );
+            }
           }
         }
         continue;
@@ -2671,14 +3029,20 @@
           if (!el.checked) {
             const visualEl = selectChoiceInput(el, true);
             markElement(visualEl, 'filled');
+            didMutateChoiceOrSelect = true;
             filled++;
           } else {
             skipped++;
           }
         } else if (el.checked) {
+          if (isMarketingOptInMeta(item.meta) && !isStandaloneCheckboxRequired(el)) {
+            markElement(getChoiceProxyElement(el) || el, 'review');
+            pendingReview.push(formatPrecheckedMarketingReviewLabel(item.meta, 'marcada'));
+          }
           skipped++;
         } else if (isRequiredField(el, item.meta)) {
           markElement(getChoiceProxyElement(el) || el, 'pending');
+          handledEmptyRequiredEls.add(el);
           pendingRequired.push(formatPendingLabel(item.meta, 'Casilla obligatoria'));
         } else if (isDeclarationMeta(item.meta)) {
           markElement(getChoiceProxyElement(el) || el, 'review');
@@ -2690,14 +3054,28 @@
       if (item.kindType === 'customSelect') {
         const currentText = getCustomSelectText(el);
         const looksPlaceholder = looksLikePlaceholderText(currentText, item.meta.label, engine);
-        if (!looksPlaceholder && !opts.overwrite) {
+        if (!looksPlaceholder && (!opts.overwrite || !hasOptionCandidates(resolved))) {
+          maybeFlagPrecheckedMarketingChoice(
+            item.meta,
+            isRequiredField(el, item.meta),
+            el,
+            currentText,
+            pendingReview,
+            engine
+          );
           skipped++;
           continue;
         }
-        if (resolved && (resolved.value || resolved.optionGroups || (resolved.optionCandidates && resolved.optionCandidates.length))) {
-          const ok = await setCustomSelectValue(el, resolved, engine);
-          if (ok) {
-            markElement(el, 'filled');
+        if (hasOptionCandidates(resolved)) {
+          const selectRes = await setCustomSelectValue(el, resolved, engine);
+          if (selectRes && selectRes.ok) {
+            didMutateChoiceOrSelect = true;
+            if (selectRes.isSubstitution) {
+              markElement(el, 'review');
+              pendingReview.push(formatSubstitutionReviewLabel(item.meta, selectRes.matchedText));
+            } else {
+              markElement(el, 'filled');
+            }
             filled++;
             continue;
           }
@@ -2705,10 +3083,13 @@
         if (looksPlaceholder) {
           if (isRequiredField(el, item.meta)) {
             markElement(el, 'pending');
+            handledEmptyRequiredEls.add(el);
             pendingRequired.push(formatPendingLabel(item.meta, 'Desplegable obligatorio'));
-          } else if (isDeclarationMeta(item.meta)) {
+          } else if (isDeclarationMeta(item.meta) || isUnmatchedReferralMeta(fieldKind, resolved)) {
             markElement(el, 'review');
-            pendingReview.push(formatPendingLabel(item.meta, 'Declaracion para revisar'));
+            pendingReview.push(
+              formatPendingLabel(item.meta, isDeclarationMeta(item.meta) ? 'Declaracion para revisar' : 'Campo para revisar')
+            );
           }
         }
         continue;
@@ -2716,14 +3097,30 @@
 
       if (tag === 'select') {
         const alreadyFilled = isSelectFilled(el);
-        if (alreadyFilled && !opts.overwrite) {
+        if (alreadyFilled && (!opts.overwrite || !hasOptionCandidates(resolved))) {
+          const selectedOpt = el.options && el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
+          const stateText = selectedOpt ? (selectedOpt.textContent || selectedOpt.value || '').trim() : '';
+          maybeFlagPrecheckedMarketingChoice(
+            item.meta,
+            isRequiredField(el, item.meta),
+            el,
+            stateText,
+            pendingReview,
+            engine
+          );
           skipped++;
           continue;
         }
-        if (resolved && (resolved.value || resolved.optionGroups || (resolved.optionCandidates && resolved.optionCandidates.length))) {
-          const ok = setSelectValue(el, resolved, engine);
-          if (ok) {
-            markElement(el, 'filled');
+        if (hasOptionCandidates(resolved)) {
+          const selectRes = setSelectValue(el, resolved, engine);
+          if (selectRes && selectRes.ok) {
+            didMutateChoiceOrSelect = true;
+            if (selectRes.isSubstitution) {
+              markElement(el, 'review');
+              pendingReview.push(formatSubstitutionReviewLabel(item.meta, selectRes.matchedText));
+            } else {
+              markElement(el, 'filled');
+            }
             filled++;
             continue;
           }
@@ -2731,10 +3128,13 @@
         if (!alreadyFilled) {
           if (isRequiredField(el, item.meta)) {
             markElement(el, 'pending');
+            handledEmptyRequiredEls.add(el);
             pendingRequired.push(formatPendingLabel(item.meta, 'Selector obligatorio'));
-          } else if (isDeclarationMeta(item.meta)) {
+          } else if (isDeclarationMeta(item.meta) || isUnmatchedReferralMeta(fieldKind, resolved)) {
             markElement(el, 'review');
-            pendingReview.push(formatPendingLabel(item.meta, 'Declaracion para revisar'));
+            pendingReview.push(
+              formatPendingLabel(item.meta, isDeclarationMeta(item.meta) ? 'Declaracion para revisar' : 'Campo para revisar')
+            );
           }
         }
         continue;
@@ -2770,9 +3170,54 @@
         }
       } else if (!currentVal && isRequiredField(el, item.meta)) {
         markElement(el, 'pending');
+        handledEmptyRequiredEls.add(el);
         pendingRequired.push(formatPendingLabel(item.meta, 'Campo obligatorio'));
       }
     }
+
+    // Flag pre-checked standalone ARIA/WebComponent marketing opt-in checkboxes/switches that lack a native <input>
+    for (const customCb of querySelectorAllDeep(document, '[role="checkbox"], [role="switch"], ui5-checkbox, ui5-switch')) {
+      if (!isElementVisible(customCb, true)) continue;
+      if (customCb.disabled || customCb.getAttribute('aria-disabled') === 'true') continue;
+      if (customCb.closest('[role="listbox"], [role="menu"], .dropdown-menu, .select__menu, header, nav, footer, #' + TOAST_ID)) {
+        continue;
+      }
+      let overlapsClaimed = claimedElements.has(customCb);
+      if (!overlapsClaimed) {
+        for (const c of claimedElements) {
+          if (customCb.contains(c) || c.contains(customCb)) {
+            overlapsClaimed = true;
+            break;
+          }
+        }
+      }
+      if (overlapsClaimed) continue;
+      const isChecked = customCb.getAttribute('aria-checked') === 'true' || Boolean(customCb.checked);
+      if (!isChecked) continue;
+      const cbMeta = makeStandardDescriptor(customCb, customCb.tagName.toLowerCase(), 'checkbox', false, sectionIdMap, engine).meta;
+      if (!cbMeta.label && !cbMeta.ariaLabel) {
+        cbMeta.label = getCleanNodeText(customCb, null) || (customCb.getAttribute('text') || '').trim();
+      }
+      if (isMarketingOptInMeta(cbMeta) && !isStandaloneCheckboxRequired(customCb)) {
+        claimedElements.add(customCb);
+        markElement(customCb, 'review');
+        pendingReview.push(formatPrecheckedMarketingReviewLabel(cbMeta, 'marcada'));
+        skipped++;
+      }
+    }
+
+    if (didMutateChoiceOrSelect) {
+      await sleep(120);
+    }
+
+    reconcileNewlyRequiredEmptyControls(
+      engine,
+      sectionIdMap,
+      handledEmptyRequiredEls,
+      handledGroupMemberEls,
+      deferredOptionalChoiceGroups,
+      pendingRequired
+    );
 
     collectMissingRequiredUploadControls(engine, opts, pendingRequired);
 

@@ -74,7 +74,28 @@
     return false;
   }
 
-  function isConditionalFollowUp(blob, tag, type, isCustomSelect) {
+  const BARE_FOLLOW_UP_PROMPT_RX =
+    /^(?:(?:if\s+(?:so|other|yes|applicable)|other)\s+)?(?:please\s+)?(?:specify|explain|describe|elaborate|provide\s+details|give\s+details)(?:\s+(?:here|below|further))?$/;
+  const BARE_FOLLOW_UP_PROMPT_ES_RX =
+    /^(?:(?:en\s+su\s+caso|en\s+caso\s+afirmativo|otro|si\s+aplica)\s+)?(?:por\s+favor\s+)?(?:especifica|especifique|especificar|explica|explique|explicar|describe|describa|describir|detalla|detalle|detallar|indica|indique|indicar)(?:\s+(?:aqui|mas|detalles|cual))?$/;
+
+  function isConditionalFollowUp(blob, tag, type, isCustomSelect, field) {
+    const isFollowUpEligibleControl =
+      tag === 'select' ||
+      isCustomSelect ||
+      tag === 'textarea' ||
+      (tag === 'input' && (!type || type === 'text'));
+    if (isFollowUpEligibleControl && field) {
+      const ownPrompts = [field.label, field.ariaLabel, field.placeholder, field.title]
+        .map(normalizeText)
+        .filter(Boolean);
+      if (
+        ownPrompts.length > 0 &&
+        (BARE_FOLLOW_UP_PROMPT_RX.test(ownPrompts[0]) || BARE_FOLLOW_UP_PROMPT_ES_RX.test(ownPrompts[0]))
+      ) {
+        return true;
+      }
+    }
     if (
       hasAny(blob, [
         'if other', 'if you selected', 'selected other', 'self-describe', 'self describe',
@@ -450,14 +471,63 @@
     const type = ((field && field.type) || '').toLowerCase();
     const tag = ((field && field.tagName) || '').toLowerCase();
 
-    const isMarketing = hasAny(blob, [
-      'newsletter', 'newsletters', 'marketing', 'promocion', 'promociones', 'promotional',
-      'comercial', 'comerciales',
-      'future opportunities', 'future job opportunities', 'future roles', 'future positions',
-      'futuras oportunidades', 'futuras ofertas', 'futuras vacantes', 'futuros procesos',
-      'talent community', 'talent pool', 'bolsa de empleo', 'alerts', 'alertas', 'job alerts',
-      'promotional communications', 'marketing communications', 'comunicaciones comerciales'
-    ]);
+    const hasTransactionalAppScope =
+      /\b(?:this\s+application|my\s+application|your\s+application|application\s+status|status\s+of\s+(?:my|your)\s+application|this\s+interview|my\s+interview|this\s+role|this\s+position|esta\s+solicitud|mi\s+solicitud|su\s+solicitud|estado\s+de\s+(?:mi|su|la)\s+solicitud|mi\s+entrevista|esta\s+candidatura|candidatura\s+actual|esta\s+vacante|este\s+puesto)\b/.test(sem);
+
+    const isChoiceLike =
+      type === 'checkbox' ||
+      type === 'radio' ||
+      tag === 'select' ||
+      Boolean(field && field.isCustomSelect) ||
+      Boolean(field && field.isCheckboxGroup);
+
+    const isMarketing =
+      hasAny(blob, [
+        'newsletter', 'newsletters', 'marketing', 'promocion', 'promociones', 'promotional',
+        'promocional', 'comercial', 'comerciales',
+        'future opportunities', 'future job opportunities', 'future career opportunities',
+        'future roles', 'future positions', 'other career opportunities', 'other job opportunities',
+        'similar opportunities', 'similar roles', 'similar positions', 'similar jobs',
+        'upcoming opportunities', 'new job opportunities',
+        'futuras oportunidades', 'futuras ofertas', 'futuras vacantes', 'futuros procesos',
+        'futuras oportunidades profesionales', 'oportunidades futuras', 'otras oportunidades',
+        'ofertas similares', 'vacantes similares', 'puestos similares',
+        'talent community', 'talent pool', 'talent network', 'bolsa de empleo',
+        'red de talento', 'comunidad de talento',
+        'alerts', 'alertas', 'job alerts', 'alertas de empleo',
+        'promotional communications', 'marketing communications', 'commercial communications',
+        'comunicaciones comerciales', 'comunicaciones promocionales',
+        'mailing list', 'lista de correo', 'boletin', 'boletines',
+        'campaign email', 'campaign emails', 'email campaign', 'email campaigns',
+        'e-mail campaign', 'e-mail campaigns', 'marketing campaign', 'marketing campaigns',
+        'promotional campaign', 'promotional campaigns', 'recruiting campaign', 'recruiting campaigns',
+        'recruitment campaign', 'recruitment campaigns', 'talent campaign', 'talent campaigns',
+        'campaign communications', 'campaign updates', 'campaign messages',
+        'campana de correo', 'campanas de correo', 'campana de email', 'campanas de email',
+        'campana de e-mail', 'campanas de e-mail', 'correos de campana', 'emails de campana',
+        'e-mails de campana', 'campana promocional', 'campanas promocionales',
+        'campana comercial', 'campanas comerciales', 'campana informativa', 'campanas informativas',
+        'campana de marketing', 'campanas de marketing', 'campana de empleo', 'campanas de empleo',
+        'campana de reclutamiento', 'campanas de reclutamiento',
+        'recibir campanas', 'recibir correos de campana', 'recibir emails de campana',
+        'hear more about career opportunities', 'hear more about future',
+        'campaignemail', 'emailcampaign', 'marketingcampaign', 'recruitingcampaign',
+        'futureopportunities', 'careeropportunities', 'talentcommunity', 'talentpool',
+        'talentnetwork', 'jobalerts', 'jobnotifications', 'marketingoptin', 'optinmarketing',
+        'marketingconsent'
+      ]) ||
+      /\b(?:receive|subscribe(?:\s+to)?|opt[\s-]?in(?:\s+to)?|agree\s+to\s+receive|consent\s+to\s+receive|hear\s+(?:more\s+)?about|keep\s+me\s+(?:informed|updated)|send\s+me|recibir|suscribir\w*|mantenerme\s+informad\w*|acept\w*\s+recibir|consient\w*\s+recibir)\b[^.]{0,80}\b(?:campaigns?|campanas?)\b/.test(sem) ||
+      /\b(?:campaigns?|campanas?)\b[^.]{0,40}\b(?:e-?mails?|correos?|communications?|comunicaciones?|opt[\s-]?in|consent|messages?|mensajes?|updates?|novedades)\b/.test(sem) ||
+      /\b(?:hear\s+(?:more\s+)?about|notify\s+me\s+(?:about|of)|keep\s+me\s+(?:informed|updated)\s+(?:about|on)|receive\s+(?:information|e-?mails?|updates?|notifications?)\s+(?:about|on|regarding))\b[^.]{0,60}\b(?:career\s+opportunities|future\s+(?:job\s+|career\s+)?(?:opportunities|openings|roles|positions|vacancies)|other\s+(?:opportunities|openings|roles|positions)|similar\s+(?:opportunities|jobs|roles|positions))\b/.test(sem) ||
+      /\b(?:recibir\s+(?:informacion|correos?|e-?mails?|notificaciones?|avisos?|alertas?)\s+(?:sobre|de|acerca\s+de)|mantenerme\s+informad\w*\s+(?:sobre|de)|notificarme\s+(?:sobre|de)|avisarme\s+(?:sobre|de))\b[^.]{0,60}\b(?:oportunidades(?:\s+profesionales|\s+de\s+empleo|\s+futuras)?|futuras\s+(?:oportunidades|vacantes|ofertas|posiciones)|ofertas\s+(?:de\s+empleo|similares)|vacantes\s+(?:similares|futuras)|puestos\s+similares)\b/.test(sem) ||
+      (type === 'checkbox' &&
+        !hasTransactionalAppScope &&
+        (hasAny(blob, ['career opportunities', 'oportunidades profesionales', 'hear more about', 'stay in touch', 'keep me informed', 'keep me updated', 'mantenerme informado', 'recibir novedades']) ||
+          /\b(?:campaigns?|campanas?)\b/.test(sem))) ||
+      (isChoiceLike &&
+        !hasTransactionalAppScope &&
+        /\b(?:receive|subscribe(?:\s+to)?|opt[\s-]?in(?:\s+to)?)\b[^.]{0,50}\b(?:e-?mails?|correos?|updates?|novedades|communications?|comunicaciones?)\b/.test(sem) &&
+        !/\b(?:privacy|privacidad|gdpr|rgpd|lopd|data\s+protection|proteccion\s+de\s+datos)\b/.test(sem));
 
     const isNonCompeteQuestion =
       hasAny(blob, [
@@ -514,13 +584,6 @@
     const hasExplicitPrivacyCue =
       /\b(?:privacy|privacidad|gdpr|rgpd|lopd|lopdgdd|ccpa|data\s+protection|proteccion\s+de\s+datos|politica\s+de\s+datos|personal\s+data|datos\s+personales|tratamiento\s+de\s+(?:mis\s+|sus\s+|los\s+)?datos)\b/.test(sem);
 
-    const isChoiceLike =
-      type === 'checkbox' ||
-      type === 'radio' ||
-      tag === 'select' ||
-      Boolean(field && field.isCustomSelect) ||
-      Boolean(field && field.isCheckboxGroup);
-
     const isDeclaration =
       isChoiceLike &&
       !isMarketing &&
@@ -541,6 +604,20 @@
 
   function isDeclarationField(field) {
     return analyzeDeclarationContext(field).isDeclaration;
+  }
+
+  function isMarketingOptInField(field) {
+    if (!field || field.required) return false;
+    const type = ((field && field.type) || '').toLowerCase();
+    const tag = ((field && field.tagName) || '').toLowerCase();
+    const isChoiceLike =
+      type === 'checkbox' ||
+      type === 'radio' ||
+      tag === 'select' ||
+      Boolean(field && field.isCustomSelect) ||
+      Boolean(field && field.isCheckboxGroup);
+    if (!isChoiceLike) return false;
+    return analyzeDeclarationContext(field).isMarketing;
   }
 
   /**
@@ -812,8 +889,8 @@
       return null;
     }
 
-    // Conditional follow-up text boxes ("If yes, please explain", "If other, specify")
-    if (isConditionalFollowUp(blob, tag, type, Boolean(field.isCustomSelect))) {
+    // Conditional follow-up text boxes ("If yes, please explain", "If other, specify", "Please Specify")
+    if (isConditionalFollowUp(blob, tag, type, Boolean(field.isCustomSelect), field)) {
       return 'customCheck';
     }
 
@@ -2003,62 +2080,119 @@
 
   /**
    * Builds primary and fallback option candidate tiers for referralSource so exact
-   * source matches take precedence and multi-variant options stay unambiguous.
+   * source matches take precedence, broader-category substitutions are ordered
+   * appropriately (e.g. Social Media before Job Board for LinkedIn) and flagged,
+   * and multi-variant options stay unambiguous.
    */
   function getReferralSourceCandidateTiers(value) {
     const raw = String(value || '').trim();
-    if (!raw) return { primary: [], fallback: [] };
+    if (!raw) return { primary: [], fallback: [], fallbackTiers: [] };
     const norm = normalizeText(raw);
     const dedupe = (items) => Array.from(new Set(items.filter(Boolean)));
+    const socialMediaCandidates = [
+      'Social Media', 'Social Network', 'Social Networks', 'Social Networking',
+      'Redes sociales', 'Red social', 'Medios sociales'
+    ];
+    const jobBoardCandidates = [
+      'Job Board', 'Online Job Board', 'Job Portal', 'Job Site',
+      'Portal de empleo', 'Bolsa de empleo', 'Portal de trabajo'
+    ];
 
     if (norm.includes('linkedin')) {
       if (norm === 'linkedin' || norm === 'linkedin com') {
         return {
           primary: ['LinkedIn', 'LinkedIn.com'],
-          fallback: ['Job Board', 'Online Job Board', 'Social Media', 'Portal de empleo', 'Bolsa de empleo', 'Redes sociales']
+          fallbackTiers: [
+            { candidates: socialMediaCandidates, isSubstitution: true },
+            { candidates: jobBoardCandidates, isSubstitution: true }
+          ],
+          fallback: dedupe(socialMediaCandidates.concat(jobBoardCandidates)),
+          searchTerms: ['LinkedIn', 'Social Media', 'Redes sociales', 'Job Board', 'Portal de empleo']
         };
       }
-      return { primary: [raw], fallback: ['LinkedIn'] };
+      return {
+        primary: [raw],
+        fallbackTiers: [
+          { candidates: ['LinkedIn', 'LinkedIn.com'], isSubstitution: false },
+          { candidates: socialMediaCandidates, isSubstitution: true },
+          { candidates: jobBoardCandidates, isSubstitution: true }
+        ],
+        fallback: dedupe(['LinkedIn', 'LinkedIn.com'].concat(socialMediaCandidates, jobBoardCandidates)),
+        searchTerms: dedupe([raw, 'LinkedIn', 'Social Media', 'Redes sociales', 'Job Board'])
+      };
     }
 
     if (norm.includes('referral') || norm.includes('referido') || norm.includes('recomendacion')) {
       if (norm === 'referral' || norm === 'referido' || norm === 'recomendacion') {
+        const fb = ['Employee Referral', 'Referido por empleado'];
         return {
           primary: dedupe([raw, 'Referral', 'Referido', 'Recomendacion']),
-          fallback: ['Employee Referral', 'Referido por empleado']
+          fallbackTiers: [{ candidates: fb, isSubstitution: false }],
+          fallback: fb
         };
       }
       return {
         primary: dedupe([raw, 'Employee Referral', 'Referido por empleado', 'Referral', 'Referido', 'Recomendacion']),
+        fallbackTiers: [],
         fallback: []
       };
     }
 
     if (
-      ['indeed', 'glassdoor', 'infojobs', 'infoempleo', 'tecnoempleo', 'wellfound', 'angellist'].some((jb) =>
+      ['indeed', 'glassdoor', 'infojobs', 'infoempleo', 'tecnoempleo', 'wellfound', 'angellist', 'monster', 'stepstone'].some((jb) =>
         norm.includes(jb)
       )
     ) {
       return {
         primary: [raw],
-        fallback: ['Job Board', 'Online Job Board', 'Portal de empleo', 'Bolsa de empleo']
+        fallbackTiers: [{ candidates: jobBoardCandidates, isSubstitution: true }],
+        fallback: jobBoardCandidates,
+        searchTerms: dedupe([raw, 'Job Board', 'Online Job Board', 'Portal de empleo', 'Bolsa de empleo'])
       };
     }
 
-    if (norm.includes('website') || norm.includes('careers') || norm.includes('company') || /\bweb\b/.test(norm)) {
-      if (norm === 'website' || norm === 'web' || norm === 'sitio web' || norm === 'pagina web') {
-        return {
-          primary: [raw],
-          fallback: ['Company Website', 'Careers Page', 'Careers Site', 'Web de la empresa', 'Pagina de empleo']
-        };
-      }
+    if (['twitter', 'facebook', 'instagram', 'tiktok', 'youtube', 'xing'].some((sm) => norm.includes(sm))) {
       return {
-        primary: dedupe([raw, 'Company Website', 'Careers Page', 'Careers Site', 'Web de la empresa', 'Pagina de empleo']),
+        primary: [raw],
+        fallbackTiers: [{ candidates: socialMediaCandidates, isSubstitution: true }],
+        fallback: socialMediaCandidates,
+        searchTerms: dedupe([raw, 'Social Media', 'Redes sociales'])
+      };
+    }
+
+    if (socialMediaCandidates.some((c) => normalizeText(c) === norm)) {
+      return {
+        primary: dedupe([raw].concat(socialMediaCandidates)),
+        fallbackTiers: [],
         fallback: []
       };
     }
 
-    return { primary: [raw], fallback: [] };
+    if (jobBoardCandidates.some((c) => normalizeText(c) === norm)) {
+      return {
+        primary: dedupe([raw].concat(jobBoardCandidates)),
+        fallbackTiers: [],
+        fallback: []
+      };
+    }
+
+    if (norm.includes('website') || norm.includes('careers') || norm.includes('company') || /\bweb\b/.test(norm)) {
+      const siteCandidates = ['Company Website', 'Careers Page', 'Careers Site', 'Web de la empresa', 'Pagina de empleo'];
+      if (norm === 'website' || norm === 'web' || norm === 'sitio web' || norm === 'pagina web') {
+        return {
+          primary: [raw],
+          fallbackTiers: [{ candidates: siteCandidates, isSubstitution: false }],
+          fallback: siteCandidates
+        };
+      }
+      return {
+        primary: dedupe([raw].concat(siteCandidates)),
+        fallbackTiers: [],
+        fallback: []
+      };
+    }
+
+    return { primary: [raw], fallbackTiers: [], fallback: [] };
   }
 
   function getEnglishLevelCandidateTiers(value) {
@@ -2855,15 +2989,48 @@
     return null;
   }
 
-  function pickOptionForResolved(optionsList, resolved) {
-    if (!resolved) return null;
+  function pickOptionForResolvedWithMeta(optionsList, resolved) {
+    if (!resolved) return { match: null, isSubstitution: false, ambiguous: false };
     const primary = resolved.primaryOptionCandidates && resolved.primaryOptionCandidates.length
       ? resolved.primaryOptionCandidates
       : (resolved.optionCandidates && resolved.optionCandidates.length
           ? resolved.optionCandidates
           : [resolved.value].filter(Boolean));
     const opts = resolved.rejectAmbiguousOptions ? { rejectAmbiguous: true } : undefined;
-    return pickBestOption(optionsList, primary, resolved.fallbackOptionCandidates, opts);
+    const primaryRes = pickBestOptionSingleWithStatus(optionsList, primary, opts);
+    if (primaryRes.match) {
+      return { match: primaryRes.match, isSubstitution: false, ambiguous: false };
+    }
+    if (primaryRes.ambiguous) {
+      return { match: null, isSubstitution: false, ambiguous: true };
+    }
+
+    const fallbackTiers = Array.isArray(resolved.fallbackOptionTiers) && resolved.fallbackOptionTiers.length > 0
+      ? resolved.fallbackOptionTiers
+      : (Array.isArray(resolved.fallbackOptionCandidates) && resolved.fallbackOptionCandidates.length > 0
+          ? [{ candidates: resolved.fallbackOptionCandidates, isSubstitution: Boolean(resolved.flagFallbackAsSubstitution) }]
+          : []);
+
+    for (const rawTier of fallbackTiers) {
+      const candidates = Array.isArray(rawTier) ? rawTier : (rawTier && rawTier.candidates);
+      const isSub = Array.isArray(rawTier)
+        ? Boolean(resolved.flagFallbackAsSubstitution)
+        : Boolean(rawTier && rawTier.isSubstitution);
+      if (!Array.isArray(candidates) || candidates.length === 0) continue;
+      const tierRes = pickBestOptionSingleWithStatus(optionsList, candidates, opts);
+      if (tierRes.match) {
+        return { match: tierRes.match, isSubstitution: isSub, ambiguous: false };
+      }
+      if (tierRes.ambiguous) {
+        return { match: null, isSubstitution: false, ambiguous: true };
+      }
+    }
+
+    return { match: null, isSubstitution: false, ambiguous: false };
+  }
+
+  function pickOptionForResolved(optionsList, resolved) {
+    return pickOptionForResolvedWithMeta(optionsList, resolved).match;
   }
 
   function pickMatchingOptions(optionsList, candidates) {
@@ -3431,8 +3598,10 @@
           kind,
           value: s.referralSource || '',
           primaryOptionCandidates: tiers.primary,
+          fallbackOptionTiers: tiers.fallbackTiers || [],
           fallbackOptionCandidates: tiers.fallback,
           optionCandidates: Array.from(new Set(tiers.primary.concat(tiers.fallback).filter(Boolean))),
+          searchTerms: tiers.searchTerms,
           rejectAmbiguousOptions: true
         };
       }
@@ -3872,6 +4041,7 @@
     detectLanguage,
     buildSearchBlob,
     isDeclarationField,
+    isMarketingOptInField,
     formatPhone,
     classifyFieldRaw,
     classifyFileInput,
@@ -3891,6 +4061,7 @@
     resolveFieldValue,
     pickBestOption,
     pickOptionForResolved,
+    pickOptionForResolvedWithMeta,
     pickMatchingOptions,
     pickOptionsFromGroups
   };

@@ -274,7 +274,7 @@
           const reviewItems = s.pendingReview
             .map((label) => `<li>${escapeHtml(label)}</li>`)
             .join('');
-          html += `<div style="margin-top:6px;">Declaraciones para revisar (${s.pendingReview.length}):</div><ul data-pending-review>${reviewItems}</ul>`;
+          html += `<div style="margin-top:6px;">Para revisar (${s.pendingReview.length}):</div><ul data-pending-review>${reviewItems}</ul>`;
         }
         if (cvStatus.hasFailure) {
           html += '<div style="margin-top:4px;color:#fcd34d;">Revisa el adjunto del CV y los campos marcados antes de enviar.</div>';
