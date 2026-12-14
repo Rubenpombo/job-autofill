@@ -44,6 +44,13 @@
   }
 
   function buildSearchBlob(field) {
+    const type = ((field && field.type) || '').toLowerCase();
+    const tag = ((field && field.tagName) || '').toLowerCase();
+    const isChoiceLike =
+      type === 'checkbox' ||
+      type === 'radio' ||
+      tag === 'select' ||
+      Boolean(field && (field.isCustomSelect || field.isCheckboxGroup));
     const parts = [
       field.label || '',
       field.ariaLabel || '',
@@ -54,7 +61,8 @@
       field.autocomplete || '',
       field.dataAutomationId || '',
       field.dataTestId || '',
-      field.groupLabel || ''
+      field.groupLabel || '',
+      (isChoiceLike || !field.label) ? (field.ariaDescribedBy || '') : ''
     ];
     return normalizeText(parts.join(' '));
   }
@@ -514,12 +522,26 @@
         'campaignemail', 'emailcampaign', 'marketingcampaign', 'recruitingcampaign',
         'futureopportunities', 'careeropportunities', 'talentcommunity', 'talentpool',
         'talentnetwork', 'jobalerts', 'jobnotifications', 'marketingoptin', 'optinmarketing',
-        'marketingconsent'
+        'marketingconsent',
+        'job posting notifications', 'new job posting notifications', 'job notifications',
+        'new job notifications', 'posting notifications', 'job opening notifications',
+        'new job opening notifications', 'job vacancy notifications', 'career notifications',
+        'opportunity notifications', 'new opportunities notifications', 'job posting alerts',
+        'new job postings', 'jobpostingnotifications', 'newjobpostingnotifications',
+        'notificaciones de empleo', 'notificaciones de trabajo', 'notificaciones de nuevas ofertas',
+        'notificaciones de nuevas vacantes', 'notificaciones de puestos', 'notificaciones de vacantes',
+        'nuevas ofertas de empleo', 'nuevas vacantes de empleo', 'nuevos puestos de trabajo',
+        'avisos de empleo', 'avisos de nuevas ofertas', 'avisos de vacantes',
+        'alertas de trabajo', 'alertas de nuevas ofertas', 'alertas de vacantes'
       ]) ||
       /\b(?:receive|subscribe(?:\s+to)?|opt[\s-]?in(?:\s+to)?|agree\s+to\s+receive|consent\s+to\s+receive|hear\s+(?:more\s+)?about|keep\s+me\s+(?:informed|updated)|send\s+me|recibir|suscribir\w*|mantenerme\s+informad\w*|acept\w*\s+recibir|consient\w*\s+recibir)\b[^.]{0,80}\b(?:campaigns?|campanas?)\b/.test(sem) ||
       /\b(?:campaigns?|campanas?)\b[^.]{0,40}\b(?:e-?mails?|correos?|communications?|comunicaciones?|opt[\s-]?in|consent|messages?|mensajes?|updates?|novedades)\b/.test(sem) ||
       /\b(?:hear\s+(?:more\s+)?about|notify\s+me\s+(?:about|of)|keep\s+me\s+(?:informed|updated)\s+(?:about|on)|receive\s+(?:information|e-?mails?|updates?|notifications?)\s+(?:about|on|regarding))\b[^.]{0,60}\b(?:career\s+opportunities|future\s+(?:job\s+|career\s+)?(?:opportunities|openings|roles|positions|vacancies)|other\s+(?:opportunities|openings|roles|positions)|similar\s+(?:opportunities|jobs|roles|positions))\b/.test(sem) ||
       /\b(?:recibir\s+(?:informacion|correos?|e-?mails?|notificaciones?|avisos?|alertas?)\s+(?:sobre|de|acerca\s+de)|mantenerme\s+informad\w*\s+(?:sobre|de)|notificarme\s+(?:sobre|de)|avisarme\s+(?:sobre|de))\b[^.]{0,60}\b(?:oportunidades(?:\s+profesionales|\s+de\s+empleo|\s+futuras)?|futuras\s+(?:oportunidades|vacantes|ofertas|posiciones)|ofertas\s+(?:de\s+empleo|similares)|vacantes\s+(?:similares|futuras)|puestos\s+similares)\b/.test(sem) ||
+      (!hasTransactionalAppScope &&
+        (/\b(?:receive|subscribe(?:\s+to)?|opt[\s-]?in(?:\s+to)?|notify\s+me(?:\s+(?:about|of|when))?|send\s+me)\b[^.]{0,60}\b(?:(?:new|similar|future|other|career)\s+)?(?:job\s+postings?|job\s+openings?|job\s+vacancies|job\s+opportunities|career\s+opportunities)\b/.test(sem) ||
+          /\b(?:receive|subscribe(?:\s+to)?|opt[\s-]?in(?:\s+to)?|send\s+me)\b[^.]{0,50}\b(?:notifications?|alerts?|updates?|e-?mails?)\b[^.]{0,40}\b(?:(?:new|similar|future|other)\s+)?(?:job\s+postings?|job\s+openings?|jobs?|vacancies|positions?|roles?|opportunities)\b/.test(sem) ||
+          /\b(?:recibir|suscribir\w*|notificarme|avisarme|enviarme)\b[^.]{0,60}\b(?:notificaciones?|avisos?|alertas?|correos?|e-?mails?)\b[^.]{0,40}\b(?:(?:nuevas?|nuevos|similares|futuras|futuros)\s+)?(?:ofertas?|vacantes?|puestos?|empleos?|oportunidades?|publicaciones?)\b/.test(sem))) ||
       (type === 'checkbox' &&
         !hasTransactionalAppScope &&
         (hasAny(blob, ['career opportunities', 'oportunidades profesionales', 'hear more about', 'stay in touch', 'keep me informed', 'keep me updated', 'mantenerme informado', 'recibir novedades']) ||

@@ -180,6 +180,22 @@
       .join(' ');
   }
 
+  function getVisibleDescribedByText(el) {
+    if (!el || typeof el.getAttribute !== 'function') return '';
+    const idList = el.getAttribute('aria-describedby');
+    if (!idList) return '';
+    const ids = idList.trim().split(/\s+/).filter(Boolean);
+    return ids
+      .map((id) => {
+        const node = findElementById(id, el);
+        if (!node || node === el) return '';
+        if (isSfElementHidden(node)) return '';
+        return getCleanNodeText(node, el);
+      })
+      .filter(Boolean)
+      .join(' ');
+  }
+
   const BLOCK_TEXT_TAGS = new Set([
     'DIV', 'P', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
     'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'LABEL', 'LEGEND',
@@ -1737,8 +1753,30 @@
     return cleanMatch ? `${base} (seleccionado: ${cleanMatch} - revisar)` : base;
   }
 
+  const GENERIC_OPT_IN_LABEL_RX =
+    /^(?:notifications?|notificaciones?|alerts?|alertas?|consent|consentimiento|opt[\s-]?in|marketing|e-?mails?|correos?|communications?|comunicaciones?|preferences?|preferencias?|updates?|novedades|yes|si|no|i\s+agree|agree|i\s+accept|accept|acepto|consiento|checked|true)[\s:.-]*$/i;
+
+  function resolveReviewOptionLabel(meta) {
+    const cleanLabel = meta && meta.label ? String(meta.label).replace(/\s+/g, ' ').trim() : '';
+    const cleanDescribedBy = meta && meta.ariaDescribedBy ? String(meta.ariaDescribedBy).replace(/\s+/g, ' ').trim() : '';
+    if (!cleanDescribedBy) return cleanLabel;
+    if (!cleanLabel) return cleanDescribedBy;
+    const normL = cleanLabel.toLowerCase();
+    const normD = cleanDescribedBy.toLowerCase();
+    if (normL.includes(normD)) return cleanLabel;
+    if (normD.includes(normL)) return cleanDescribedBy;
+    if (cleanLabel.endsWith(':') || GENERIC_OPT_IN_LABEL_RX.test(cleanLabel) || cleanLabel.length <= 24) {
+      const prefix = cleanLabel.replace(/[:\s]+$/, '');
+      const combined = prefix ? `${prefix}: ${cleanDescribedBy}` : cleanDescribedBy;
+      return combined.length > 200 ? combined.slice(0, 197) + '...' : combined;
+    }
+    return cleanLabel;
+  }
+
   function formatPrecheckedMarketingReviewLabel(meta, stateText) {
-    const base = formatPendingLabel(meta, 'Opt-in de marketing para revisar');
+    const resolvedLabel = resolveReviewOptionLabel(meta);
+    const effectiveMeta = meta && resolvedLabel ? Object.assign({}, meta, { label: resolvedLabel }) : meta;
+    const base = formatPendingLabel(effectiveMeta, 'Opt-in de marketing para revisar');
     const cleanState = String(stateText || 'marcada').replace(/\s+/g, ' ').trim();
     return `${base} (estado: ${cleanState} - revisar)`;
   }
@@ -1798,6 +1836,7 @@
   function formatPendingLabel(meta, fallback) {
     const cleanLabel = meta && meta.label ? String(meta.label).replace(/\s+/g, ' ').trim() : '';
     const cleanGroup = meta && meta.groupLabel ? String(meta.groupLabel).replace(/\s+/g, ' ').trim() : '';
+    const cleanDescribedBy = meta && meta.ariaDescribedBy ? String(meta.ariaDescribedBy).replace(/\s+/g, ' ').trim() : '';
     const cleanName = meta && meta.name ? String(meta.name).replace(/\s+/g, ' ').trim() : '';
     const cleanAria = meta && meta.ariaLabel ? String(meta.ariaLabel).replace(/\s+/g, ' ').trim() : '';
     const cleanPlaceholder = meta && meta.placeholder ? String(meta.placeholder).replace(/\s+/g, ' ').trim() : '';
@@ -1810,7 +1849,7 @@
       const combined = `${cleanGroup}: ${cleanLabel}`;
       return combined.length > 160 ? combined.slice(0, 157) + '...' : combined;
     }
-    return cleanLabel || cleanGroup || cleanAria || cleanPlaceholder || cleanName || fallback;
+    return cleanLabel || cleanGroup || cleanDescribedBy || cleanAria || cleanPlaceholder || cleanName || fallback;
   }
 
   function makeStandardDescriptor(el, tag, type, isCustomSelect, sectionIdMap, engine) {
@@ -1832,6 +1871,7 @@
         isCustomSelect,
         label,
         ariaLabel: el.getAttribute('aria-label') || '',
+        ariaDescribedBy: getVisibleDescribedByText(el),
         placeholder: el.getAttribute('placeholder') || '',
         title: el.getAttribute('title') || '',
         name: el.getAttribute('name') || '',
@@ -1925,6 +1965,7 @@
       multiple: false,
       label: groupLabel,
       ariaLabel: containerAriaLabel,
+      ariaDescribedBy: getVisibleDescribedByText(first) || (container ? getVisibleDescribedByText(container) : ''),
       placeholder: '',
       name: first.name || (container ? container.getAttribute('name') || '' : ''),
       id: first.id || '',
