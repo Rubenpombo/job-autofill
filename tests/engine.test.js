@@ -3827,3 +3827,146 @@ test('Manual CV attachment detection helpers distinguish real attachments from f
   assert.equal(engine.isAttachedDocumentStatusText('Please upload your resume'), false);
   assert.equal(engine.isAttachedDocumentStatusText('No se ha subido ningun archivo'), false);
 });
+
+test('Ashby-style visa sponsorship variants and ES/EN non-visa sponsorship negative guards', () => {
+  const profile = normalizeProfile({
+    personal: { firstName: 'Alex', firstSurname: 'Garcia', email: 'alex@example.com' },
+    location: { countryEn: 'Spain', countryEs: 'Espana', countryIso: 'ES' },
+    screening: { authorizedToWork: 'yes', requireSponsorship: 'no' }
+  });
+
+  // 1. Country-scoped EN/ES visa sponsorship prompts classify as requireSponsorship and stay empty
+  const countryScoped = [
+    'Will you now or in the future require visa sponsorship to work in the United States?',
+    'Will you require visa sponsorship to work in Canada?',
+    '¿Necesitaras patrocinio de visado ahora o en el futuro para trabajar en Estados Unidos?',
+    '¿Requeriras patrocinio de visa para trabajar en Alemania?'
+  ];
+  for (const label of countryScoped) {
+    const field = {
+      tagName: 'input',
+      type: 'radio',
+      label,
+      groupLabel: label,
+      options: [
+        { value: 'yes', text: 'Yes' },
+        { value: 'no', text: 'No' }
+      ]
+    };
+    assert.equal(engine.classifyFieldRaw(field), 'requireSponsorship', `Expected requireSponsorship for: ${label}`);
+    assert.equal(engine.analyzeWorkAuthSpecificity(field).hasSpecificCountry, true, `Expected country scope for: ${label}`);
+    const res = engine.resolveFieldValue('requireSponsorship', profile, field);
+    assert.equal(res.value, '', `Expected empty value for country-scoped prompt: ${label}`);
+    assert.deepEqual(res.optionCandidates, []);
+  }
+
+  // 2. Country-neutral EN/ES button/radio prompts resolve to "No"
+  const neutralPrompts = [
+    { label: 'Will you now or in the future require visa sponsorship?', opts: [{ value: 'yes', text: 'Yes' }, { value: 'no', text: 'No' }] },
+    { label: 'Do you require visa sponsorship to work legally?', opts: [{ value: 'yes', text: 'Yes' }, { value: 'no', text: 'No' }] },
+    { label: '¿Necesitaras patrocinio de visado ahora o en el futuro?', opts: [{ value: 'si', text: 'Sí' }, { value: 'no', text: 'No' }] },
+    { label: '¿Requieres esponsorizacion de visa?', opts: [{ value: 'si', text: 'Si' }, { value: 'no', text: 'No' }] }
+  ];
+  for (const { label, opts } of neutralPrompts) {
+    const field = { tagName: 'input', type: 'radio', label, groupLabel: label, options: opts };
+    assert.equal(engine.classifyFieldRaw(field), 'requireSponsorship', `Expected requireSponsorship for: ${label}`);
+    const res = engine.resolveFieldValue('requireSponsorship', profile, field);
+    assert.equal(engine.pickOptionForResolved(opts, res).value, 'no', `Expected No for: ${label}`);
+  }
+
+  // 3. Negative guards: non-immigration sponsorships (EN/ES) must NOT classify as requireSponsorship
+  const nonVisaSponsorships = [
+    'Event sponsorship budget',
+    'Who is your thesis sponsor?',
+    'Corporate sponsorship contact',
+    'Academic sponsorship details',
+    'Research sponsor organization',
+    'Sports sponsorship experience',
+    'Patrocinio de evento',
+    '¿Quien es el patrocinador del evento?',
+    '¿Quien es tu patrocinador de tesis?',
+    'Presupuesto de patrocinio corporativo',
+    'Patrocinio academico',
+    'Patrocinio de investigacion',
+    'Esponsorizacion deportiva'
+  ];
+  for (const label of nonVisaSponsorships) {
+    const kind = engine.classifyFieldRaw({ tagName: 'input', type: 'text', label });
+    assert.notEqual(kind, 'requireSponsorship', `Must NOT classify as requireSponsorship: ${label}`);
+  }
+});
+
+test('Referral source adverb tolerance (EN/ES), work-auth placeholder hygiene, and city autocomplete searchTerms', () => {
+  const profile = normalizeProfile({
+    personal: { firstName: 'Alex', firstSurname: 'Garcia', email: 'alex@example.com' },
+    location: { city: 'Madrid', province: 'Madrid', state: 'Community of Madrid', countryEn: 'Spain', countryEs: 'Espana', countryIso: 'ES' },
+    screening: { authorizedToWork: 'yes', requireSponsorship: 'no', referralSource: 'LinkedIn' }
+  });
+
+  // 1. Referral source phrasings with adverbs (EN/ES)
+  const referralPrompts = [
+    'Where did you first hear about this role?',
+    'How did you first hear about this opportunity?',
+    'Where did you originally find this position?',
+    'How did you initially learn about us?',
+    '¿Donde escuchaste por primera vez de este puesto?',
+    '¿Como te enteraste inicialmente de esta vacante?',
+    '¿Donde viste originalmente esta oferta?'
+  ];
+  for (const label of referralPrompts) {
+    const field = { tagName: 'input', type: 'text', isCustomSelect: true, label };
+    assert.equal(engine.classifyFieldRaw(field), 'referralSource', `Expected referralSource for: ${label}`);
+    const res = engine.resolveFieldValue('referralSource', profile, field);
+    assert.ok(res && res.optionCandidates.includes('LinkedIn'), `Expected LinkedIn candidate for: ${label}`);
+  }
+
+  // Negative guard: company recognition is NOT referral source
+  assert.notEqual(
+    engine.classifyFieldRaw({ tagName: 'select', label: 'Have you heard of our company before?' }),
+    'referralSource'
+  );
+
+  // 2. Placeholder option mentioning a country must not trigger country-scoped work auth on a neutral select
+  const neutralSelectWithLongPlaceholder = {
+    tagName: 'select',
+    label: 'Do you require visa sponsorship?',
+    options: [
+      { value: '', text: 'Select your option (e.g., if you need sponsorship in the US or Canada)', disabled: false },
+      { value: 'yes', text: 'Yes' },
+      { value: 'no', text: 'No' }
+    ]
+  };
+  assert.equal(engine.analyzeWorkAuthSpecificity(neutralSelectWithLongPlaceholder).hasSpecificCountry, false);
+  const neutralRes = engine.resolveFieldValue('requireSponsorship', profile, neutralSelectWithLongPlaceholder);
+  assert.equal(engine.pickOptionForResolved(neutralSelectWithLongPlaceholder.options, neutralRes).value, 'no');
+
+  // Real country-scoped select MUST still remain guarded
+  const usScopedSelect = {
+    tagName: 'select',
+    label: 'Are you eligible to work in the US?',
+    options: [
+      { value: '', text: 'Select...' },
+      { value: 'yes', text: 'Yes' },
+      { value: 'no', text: 'No' }
+    ]
+  };
+  assert.equal(engine.analyzeWorkAuthSpecificity(usScopedSelect).hasSpecificCountry, true);
+  assert.equal(engine.resolveFieldValue('authorizedToWork', profile, usScopedSelect).value, '');
+
+  // 3. City autocomplete searchTerms and bilingual option matching (EN/ES)
+  const cityField = { tagName: 'input', type: 'search', isCustomSelect: true, label: 'City*' };
+  assert.equal(engine.classifyFieldRaw(cityField), 'city');
+  const cityRes = engine.resolveFieldValue('city', profile, cityField);
+  assert.ok(Array.isArray(cityRes.searchTerms) && cityRes.searchTerms[0] === 'Madrid');
+  assert.ok(cityRes.searchTerms.includes('Madrid, Spain'));
+  const cityOptsEn = [
+    { value: 'barcelona', text: 'Barcelona, Catalonia, Spain' },
+    { value: 'madrid', text: 'Madrid, Community of Madrid, Spain' }
+  ];
+  assert.equal(engine.pickOptionForResolved(cityOptsEn, cityRes).value, 'madrid');
+  const cityOptsEs = [
+    { value: 'sevilla', text: 'Sevilla, Andalucia, España' },
+    { value: 'madrid', text: 'Madrid, Comunidad de Madrid, España' }
+  ];
+  assert.equal(engine.pickOptionForResolved(cityOptsEs, cityRes).value, 'madrid');
+});

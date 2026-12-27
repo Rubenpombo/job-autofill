@@ -369,7 +369,7 @@ async function runPopupOnTab(browser, tabId, options = {}) {
         };
       })()`
     );
-  });
+  }, options.popupTimeoutMs || 15000);
 
   const closePopup = async () => {
     await browser.cdp.send('Target.closeTarget', { targetId: popupTargetId }).catch(() => {});
@@ -3381,5 +3381,441 @@ test('Browser E2E: respects manually attached CV (UI chip & cleared input) and s
     assert.equal(afterRun2.relocPicked, true);
   } finally {
     await formTab.close();
+  }
+});
+
+test('Browser regression: Ashby Yes/No button groups, role=radio, CSS-module _required_* detection, post-click verification, and deduplicated pendingRequired (EN/ES)', async (t) => {
+  const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Ashby Yes/No Regression</title>
+</head>
+<body>
+  <form>
+    <!-- 1. Exact Ashby US-scoped button group with CSS-module _required_* (no ::after asterisk) -->
+    <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry">
+      <label class="_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title" for="us-spon">Will you now or in the future require visa sponsorship to work in the United States?</label>
+      <div role="group" class="_container_1svni_28 _yesno_1jxsh_149 ashby-application-form-input-yesno" id="ashby-us-group">
+        <button id="ashby-us-yes" class="_option_1svni_32 ashby-application-form-input-yesno-option" type="button" aria-pressed="false" data-option="yes">Yes</button>
+        <button id="ashby-us-no" class="_option_1svni_32 ashby-application-form-input-yesno-option" type="button" aria-pressed="false" data-option="no">No</button>
+      </div>
+    </div>
+
+    <!-- 2. Country-neutral EN button group with async aria-pressed update (20ms) -->
+    <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry">
+      <label class="_required_f7cvd_91 ashby-application-form-question-title">Will you now or in the future require visa sponsorship?</label>
+      <div role="group" class="ashby-application-form-input-yesno" id="async-en-group">
+        <button id="async-en-yes" type="button" aria-pressed="false" data-option="yes">Yes</button>
+        <button id="async-en-no" type="button" aria-pressed="false" data-option="no">No</button>
+      </div>
+    </div>
+
+    <!-- 3. Country-neutral ES role=radio group -->
+    <div class="field-entry">
+      <label class="Field_required__2xK9p">¿Necesitarás patrocinio de visado en el futuro?</label>
+      <div role="radiogroup" id="es-radio-group">
+        <div id="es-radio-yes" role="radio" aria-checked="false" tabindex="0">Sí</div>
+        <div id="es-radio-no" role="radio" aria-checked="false" tabindex="0">No</div>
+      </div>
+    </div>
+
+    <!-- 4. Broken required button group whose aria-pressed stays false after click -->
+    <div class="field-entry">
+      <label class="_required_ab123_9">Are you willing to relocate?</label>
+      <div role="group" id="broken-reloc-group">
+        <button id="broken-reloc-yes" type="button" aria-pressed="false">Yes</button>
+        <button id="broken-reloc-no" type="button" aria-pressed="false">No</button>
+      </div>
+    </div>
+
+    <!-- 5. Broken optional button group whose aria-pressed stays false after click -->
+    <div class="field-entry">
+      <label>Have you worked for this company before?</label>
+      <div role="group" id="broken-opt-group">
+        <button id="broken-opt-yes" type="button" aria-pressed="false">Yes</button>
+        <button id="broken-opt-no" type="button" aria-pressed="false">No</button>
+      </div>
+    </div>
+  </form>
+  <script>
+    for (const [yId, nId] of [['ashby-us-yes', 'ashby-us-no']]) {
+      document.getElementById(yId).addEventListener('click', () => {
+        document.getElementById(yId).setAttribute('aria-pressed', 'true');
+        document.getElementById(nId).setAttribute('aria-pressed', 'false');
+      });
+      document.getElementById(nId).addEventListener('click', () => {
+        document.getElementById(nId).setAttribute('aria-pressed', 'true');
+        document.getElementById(yId).setAttribute('aria-pressed', 'false');
+      });
+    }
+    // Async state commit (simulates React batching)
+    document.getElementById('async-en-no').addEventListener('click', () => {
+      setTimeout(() => {
+        document.getElementById('async-en-no').setAttribute('aria-pressed', 'true');
+        document.getElementById('async-en-yes').setAttribute('aria-pressed', 'false');
+      }, 20);
+    });
+    document.getElementById('es-radio-no').addEventListener('click', () => {
+      document.getElementById('es-radio-no').setAttribute('aria-checked', 'true');
+      document.getElementById('es-radio-yes').setAttribute('aria-checked', 'false');
+    });
+    // broken-reloc-group and broken-opt-group intentionally do NOT update aria-pressed
+  </script>
+</body>
+</html>`;
+
+  const server = await createFixtureServer({ '/ashby-yesno': html });
+  const browser = await launchExtensionBrowser();
+  t.after(async () => {
+    await browser.close().catch(() => {});
+    await server.close().catch(() => {});
+  });
+
+  await setTestProfileStorage(browser, {
+    personal: { firstName: 'Alex', firstSurname: 'Garcia', email: 'alex.garcia@example.com' },
+    location: { countryEn: 'Spain', countryEs: 'España', countryIso: 'ES' },
+    screening: {
+      authorizedToWork: 'yes',
+      requireSponsorship: 'no',
+      willingToRelocate: 'yes',
+      workedBefore: 'no'
+    }
+  });
+
+  // Run part A: isolated US-scoped Ashby fixture (form is NOT country-scoped for the generic ones)
+  const run = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/ashby-yesno`, { waitForStoredCv: false });
+  try {
+    const state = await browser.cdp.evaluate(
+      run.formSession,
+      `({
+        usYes: document.getElementById('ashby-us-yes').getAttribute('aria-pressed'),
+        usNo: document.getElementById('ashby-us-no').getAttribute('aria-pressed'),
+        usMark: document.getElementById('ashby-us-group').getAttribute('data-job-autofill-mark') || '',
+        asyncNo: document.getElementById('async-en-no').getAttribute('aria-pressed'),
+        esNo: document.getElementById('es-radio-no').getAttribute('aria-checked'),
+        brokenYes: document.getElementById('broken-reloc-yes').getAttribute('aria-pressed'),
+        brokenYesMark: document.getElementById('broken-reloc-yes').getAttribute('data-job-autofill-mark') || '',
+        brokenGroupMark: document.getElementById('broken-reloc-group').getAttribute('data-job-autofill-mark') || '',
+        brokenOptMark: document.getElementById('broken-opt-group').getAttribute('data-job-autofill-mark') || '',
+        brokenOptNoMark: document.getElementById('broken-opt-no').getAttribute('data-job-autofill-mark') || ''
+      })`
+    );
+    // Because Q1 has "United States", formCountryScoped=true keeps Q1/Q2/Q3 unanswered safely
+    assert.equal(state.usYes, 'false');
+    assert.equal(state.usNo, 'false');
+    assert.equal(state.usMark, 'pending');
+    // Broken required relocation button group did NOT turn green and is flagged pending
+    assert.equal(state.brokenYes, 'false');
+    assert.equal(state.brokenYesMark, '');
+    assert.equal(state.brokenGroupMark, 'pending');
+    // Broken optional button group did NOT turn green and is flagged review
+    assert.equal(state.brokenOptNoMark, '');
+    assert.equal(state.brokenOptMark, 'review');
+
+    // Every pending label is deduplicated and never prefixed with "Yes No:"
+    const reqItems = run.popupResult.pendingRequiredItems;
+    const revItems = run.popupResult.pendingReviewItems;
+    assert.equal(new Set(reqItems.map((s) => s.toLowerCase())).size, reqItems.length);
+    assert.ok(reqItems.every((s) => !/^yes\s+no:/i.test(s)));
+    const usMatches = reqItems.filter((s) => /United States/i.test(s));
+    assert.equal(usMatches.length, 1);
+    assert.ok(reqItems.some((s) => /relocate/i.test(s)));
+    assert.ok(revItems.some((s) => /worked for this company/i.test(s)));
+  } finally {
+    await run.cleanup();
+  }
+
+  // Run part B: country-neutral EN button group (async 20ms) + ES role=radio group actually click & verify "No"
+  const neutralHtml = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Neutral Yes/No</title></head>
+<body>
+  <form>
+    <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry">
+      <label class="_required_f7cvd_91">Will you now or in the future require visa sponsorship?</label>
+      <div role="group" id="async-en-group">
+        <button id="async-en-yes" type="button" aria-pressed="false">Yes</button>
+        <button id="async-en-no" type="button" aria-pressed="false">No</button>
+      </div>
+    </div>
+    <div class="field-entry">
+      <label class="Field_required__2xK9p">¿Necesitarás patrocinio de visado en el futuro?</label>
+      <div role="radiogroup" id="es-radio-group">
+        <div id="es-radio-yes" role="radio" aria-checked="false" tabindex="0">Sí</div>
+        <div id="es-radio-no" role="radio" aria-checked="false" tabindex="0">No</div>
+      </div>
+    </div>
+  </form>
+  <script>
+    document.getElementById('async-en-no').addEventListener('click', () => {
+      setTimeout(() => {
+        document.getElementById('async-en-no').setAttribute('aria-pressed', 'true');
+        document.getElementById('async-en-yes').setAttribute('aria-pressed', 'false');
+      }, 20);
+    });
+    document.getElementById('es-radio-no').addEventListener('click', () => {
+      document.getElementById('es-radio-no').setAttribute('aria-checked', 'true');
+      document.getElementById('es-radio-yes').setAttribute('aria-checked', 'false');
+    });
+  </script>
+</body>
+</html>`;
+  const neutralServer = await createFixtureServer({ '/neutral-yesno': neutralHtml });
+  t.after(() => neutralServer.close().catch(() => {}));
+
+  const neutralRun = await runPopupAutofillOnUrl(browser, `${neutralServer.baseUrl}/neutral-yesno`, { waitForStoredCv: false });
+  try {
+    const s = await browser.cdp.evaluate(
+      neutralRun.formSession,
+      `({
+        enNo: document.getElementById('async-en-no').getAttribute('aria-pressed'),
+        enNoMark: document.getElementById('async-en-no').getAttribute('data-job-autofill-mark') || '',
+        esNo: document.getElementById('es-radio-no').getAttribute('aria-checked'),
+        esNoMark: document.getElementById('es-radio-no').getAttribute('data-job-autofill-mark') || ''
+      })`
+    );
+    assert.equal(s.enNo, 'true');
+    assert.equal(s.enNoMark, 'filled');
+    assert.equal(s.esNo, 'true');
+    assert.equal(s.esNoMark, 'filled');
+    assert.match(neutralRun.popupResult.text, /Rellenados:\s*2(?!\d)/);
+    assert.equal(neutralRun.popupResult.pendingRequiredItems.length, 0);
+  } finally {
+    await neutralRun.cleanup();
+  }
+});
+
+test('Browser regression: Ashby Resume button+Replace attachment not marked pending, SmartRecruiters Shadow DOM dropzone, slotted + Add, required empty section, and async City autocomplete (EN/ES)', async (t) => {
+  // Issue 1 fixture: Ashby parser input + required Resume* field displaying filename in <button> + Replace while input.files is empty
+  const ashbyResumeHtml = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Ashby Resume</title></head>
+<body>
+  <form>
+    <div class="autofill-box">
+      <label for="parser-input">Autofill from resume</label>
+      <input id="parser-input" type="file" accept=".pdf,.doc,.docx">
+    </div>
+    <div class="field-entry">
+      <label for="resume-input">Resume *</label>
+      <div class="dropzone-card">
+        <input id="resume-input" type="file" accept=".pdf,.doc,.docx" required style="opacity:1;width:1px;height:1px;">
+        <button type="button" id="attached-name-btn">Sample_CV.pdf</button>
+        <button type="button" id="replace-btn">Replace</button>
+      </div>
+    </div>
+    <div class="field-entry">
+      <label for="first-name">First Name *</label>
+      <input id="first-name" type="text" required>
+    </div>
+  </form>
+</body>
+</html>`;
+
+  // Issues 4, 5, 6 fixture: SmartRecruiters-like Web Components with Shadow DOM
+  const smartRecruitersHtml = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>SmartRecruiters Fixture</title></head>
+<body>
+  <form>
+    <div class="field-group">
+      <label>First name *</label>
+      <input id="sr-first" type="text" required>
+    </div>
+
+    <div class="field-group">
+      <spl-autocomplete id="sr-city" label="City *" required></spl-autocomplete>
+    </div>
+
+    <div class="upload-group">
+      <label>Resume *</label>
+      <spl-dropzone id="sr-resume-dz"></spl-dropzone>
+    </div>
+
+    <div class="upload-group">
+      <label>Additional documents</label>
+      <spl-dropzone id="sr-other-dz"></spl-dropzone>
+    </div>
+
+    <section class="experienceSection" id="sr-exp-sec">
+      <h3>Experience</h3>
+      <div id="sr-exp-list"></div>
+      <spl-button id="sr-exp-add">+ Add</spl-button>
+    </section>
+
+    <section class="educationSection" id="sr-edu-sec">
+      <h3>Education *</h3>
+      <div id="sr-edu-list"></div>
+      <spl-button id="sr-edu-add">+ Add</spl-button>
+    </section>
+  </form>
+
+  <script>
+    class SplButton extends HTMLElement {
+      connectedCallback() {
+        const sr = this.attachShadow({ mode: 'open' });
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.innerHTML = '<slot></slot>';
+        btn.addEventListener('click', () => {
+          this.dispatchEvent(new CustomEvent('spl-click', { bubbles: true, composed: true }));
+        });
+        sr.appendChild(btn);
+      }
+    }
+    customElements.define('spl-button', SplButton);
+
+    class SplDropzone extends HTMLElement {
+      connectedCallback() {
+        const sr = this.attachShadow({ mode: 'open' });
+        sr.innerHTML = '<div class="dz"><span>Choose a file or drop it here</span><input type="file" accept=".pdf,.doc,.docx"></div>';
+        this.fileInput = sr.querySelector('input[type="file"]');
+        this.fileInput.addEventListener('change', () => {
+          this.lastFileName = this.fileInput.files && this.fileInput.files[0] ? this.fileInput.files[0].name : '';
+        });
+      }
+    }
+    customElements.define('spl-dropzone', SplDropzone);
+
+    class SplAutocomplete extends HTMLElement {
+      connectedCallback() {
+        const sr = this.attachShadow({ mode: 'open' });
+        sr.innerHTML = '<div class="ac-wrap"><input id="ac-input" type="search" aria-controls="ac-list" placeholder="Search city"><div id="ac-list" role="listbox" style="display:none"></div></div>';
+        const inp = sr.getElementById('ac-input');
+        const list = sr.getElementById('ac-list');
+        this.selectedValue = '';
+        let timer = null;
+        inp.addEventListener('input', () => {
+          clearTimeout(timer);
+          const q = (inp.value || '').trim().toLowerCase();
+          if (q.length < 2) { list.style.display = 'none'; list.innerHTML = ''; return; }
+          list.style.display = 'block';
+          list.innerHTML = '<div class="loading">Searching...</div>';
+          timer = setTimeout(() => {
+            if (q.includes('madrid')) {
+              list.innerHTML = '<spl-option role="option" data-value="madrid-es">Madrid, Community of Madrid, Spain</spl-option><spl-option role="option" data-value="barcelona-es">Barcelona, Catalonia, Spain</spl-option>';
+              list.querySelectorAll('spl-option').forEach((opt) => {
+                opt.addEventListener('click', () => {
+                  inp.value = opt.textContent.trim();
+                  this.selectedValue = inp.value;
+                  list.style.display = 'none';
+                });
+              });
+            } else {
+              list.innerHTML = '';
+              list.style.display = 'none';
+            }
+          }, 180);
+        });
+      }
+    }
+    customElements.define('spl-autocomplete', SplAutocomplete);
+
+    let expCount = 0;
+    document.getElementById('sr-exp-add').addEventListener('click', () => {
+      expCount++;
+      const block = document.createElement('fieldset');
+      block.className = 'experience-item';
+      block.innerHTML = '<legend>Experience ' + expCount + '</legend><label>Job Title</label><input type="text" name="exp_title_' + expCount + '"><label>Company</label><input type="text" name="exp_company_' + expCount + '">';
+      document.getElementById('sr-exp-list').appendChild(block);
+    });
+  </script>
+</body>
+</html>`;
+
+  const server = await createFixtureServer({
+    '/ashby-resume': ashbyResumeHtml,
+    '/smartrecruiters': smartRecruitersHtml
+  });
+  const browser = await launchExtensionBrowser();
+  t.after(async () => {
+    await browser.close().catch(() => {});
+    await server.close().catch(() => {});
+  });
+
+  await setTestProfileStorage(browser, {
+    personal: { firstName: 'Alex', firstSurname: 'Garcia', email: 'alex.garcia@example.com' },
+    location: { city: 'Madrid', province: 'Madrid', state: 'Community of Madrid', countryEn: 'Spain', countryEs: 'Espana', countryIso: 'ES' },
+    experience: [
+      { title: 'Software Engineer', company: 'Acme Analytics' }
+    ],
+    education: [],
+    automation: {
+      autoUploadResume: true,
+      correctParsedCoreFields: true,
+      atsWaitTimeoutMs: 400,
+      atsSettleMs: 150
+    }
+  });
+  const syntheticPdfBase64 = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n', 'ascii').toString('base64');
+  await browser.cdp.evaluate(
+    browser.swSession,
+    `(async () => {
+      const k2 = globalThis.JobAutofillProfile.RESUME_STORAGE_KEY;
+      await chrome.storage.local.set({
+        [k2]: {
+          filename: 'alex_garcia_cv.pdf',
+          mimeType: 'application/pdf',
+          size: 56,
+          updatedAt: '2026-12-13T12:00:00.000Z',
+          bytesBase64: ${JSON.stringify(syntheticPdfBase64)}
+        }
+      });
+      return true;
+    })()`
+  );
+
+  // 1. Verify Issue 1 (Ashby attached CV in <button> + Replace is NOT marked pending)
+  const ashbyRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/ashby-resume`, { waitForStoredCv: false });
+  try {
+    const reqItems = ashbyRun.popupResult.pendingRequiredItems;
+    assert.ok(
+      reqItems.every((s) => !/resume/i.test(s)),
+      `Expected Resume NOT to be pending when attached filename+Replace is visible, got: ${JSON.stringify(reqItems)}`
+    );
+    const resumeMark = await browser.cdp.evaluate(
+      ashbyRun.formSession,
+      `document.getElementById('resume-input').closest('.field-entry').getAttribute('data-job-autofill-mark') || ''`
+    );
+    assert.notEqual(resumeMark, 'pending');
+  } finally {
+    await ashbyRun.cleanup();
+  }
+
+  // 2. Verify Issues 4, 5, 6 (SmartRecruiters Shadow DOM)
+  const srRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/smartrecruiters`, { waitForStoredCv: true });
+  try {
+    const state = await browser.cdp.evaluate(
+      srRun.formSession,
+      `({
+        first: document.getElementById('sr-first').value,
+        citySelected: document.getElementById('sr-city').selectedValue,
+        resumeFile: document.getElementById('sr-resume-dz').lastFileName || '',
+        otherFile: document.getElementById('sr-other-dz').lastFileName || '',
+        expBlocks: document.querySelectorAll('#sr-exp-list fieldset').length,
+        expTitle: (document.querySelector('input[name="exp_title_1"]') || {}).value || '',
+        expCompany: (document.querySelector('input[name="exp_company_1"]') || {}).value || ''
+      })`
+    );
+    assert.equal(state.first, 'Alex');
+    assert.equal(state.resumeFile, 'alex_garcia_cv.pdf');
+    assert.equal(state.otherFile, '');
+    assert.equal(state.citySelected, 'Madrid, Community of Madrid, Spain');
+    assert.equal(state.expBlocks, 1);
+    assert.equal(state.expTitle, 'Software Engineer');
+    assert.equal(state.expCompany, 'Acme Analytics');
+
+    // Uploaded Resume dropzone must NOT appear in pendingRequired; empty required Education * section MUST appear
+    assert.ok(
+      srRun.popupResult.pendingRequiredItems.every((s) => !/resume|cv/i.test(s)),
+      `Expected attached Resume NOT to be pending, got: ${JSON.stringify(srRun.popupResult.pendingRequiredItems)}`
+    );
+    assert.ok(
+      srRun.popupResult.pendingRequiredItems.some((s) => /education/i.test(s)),
+      `Expected empty required Education section in pendingRequired, got: ${JSON.stringify(srRun.popupResult.pendingRequiredItems)}`
+    );
+  } finally {
+    await srRun.cleanup();
   }
 });

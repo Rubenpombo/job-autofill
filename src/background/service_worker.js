@@ -563,7 +563,7 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
     }
   }
 
-  const summary = { filled: 0, corrected: 0, skipped: 0, pendingRequired: [], pendingReview: [], uploadedCv, cvUpload, atsWaitedMs };
+  const summary = { filled: 0, corrected: 0, skipped: 0, pendingRequired: [], pendingReview: [], unmappedRequired: [], uploadedCv, cvUpload, atsWaitedMs };
   for (const r of results || []) {
     if (r && r.result) {
       summary.filled += r.result.filled || 0;
@@ -574,6 +574,9 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
       }
       if (Array.isArray(r.result.pendingReview)) {
         summary.pendingReview.push(...r.result.pendingReview);
+      }
+      if (Array.isArray(r.result.unmappedRequired)) {
+        summary.unmappedRequired.push(...r.result.unmappedRequired);
       }
     }
   }

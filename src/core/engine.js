@@ -426,6 +426,15 @@
     const semHumanText = toSemanticText(rawHumanText);
 
     const rawOptionsText = (Array.isArray(f.options) ? f.options : [])
+      .filter((opt) => {
+        if (opt && typeof opt === 'object') {
+          const text = String(opt.text || '').trim();
+          const value = String(opt.value || '').trim();
+          return !isPlaceholderOption(text, value, Boolean(opt.disabled));
+        }
+        const text = String(opt || '').trim();
+        return !isPlaceholderOption(text, text, false);
+      })
       .map((opt) => (opt && typeof opt === 'object' ? [opt.text, opt.value].filter(Boolean).join(' ') : String(opt || '')))
       .filter(Boolean)
       .join(' ');
@@ -1094,7 +1103,8 @@
 
     const hasExplicitSponsorship =
       /\b(?:sponsor\w*|patrocin\w*|esponsor\w*)\b/.test(sem) &&
-      !/\b(?:event|corporate|academic|thesis|research)\s+sponsor\w*\b/.test(sem);
+      !/\b(?:event|corporate|academic|thesis|research|sports?)\s+sponsor\w*\b/.test(sem) &&
+      !/\b(?:patrocin\w*|esponsor\w*)\s+(?:de\s+(?:un\s+|el\s+|los\s+|las\s+)?(?:evento|eventos|tesis|investigacion)|del\s+(?:evento|eventos|tesis|investigacion)|corporativ\w*|academic\w*|deportiv\w*)\b/.test(sem);
     const hasNeedOrSupportCue =
       /\b(?:need\w*|requir\w*|obtain\w*|seek\w*|request\w*|depend\w*|rely|relying|support\w*|assist\w*|aid|help|petition\w*|fil(?:e|ing)|transfer\w*|necesit\w*|requer\w*|precis\w*|solicit\w*|tramit\w*|gestion\w*|apoy\w*|asist\w*|ayud\w*)\b/.test(sem);
     const hasImmigrationOrPermitTarget =
@@ -1231,7 +1241,10 @@
         'como te enteraste', 'como te has enterado', 'como supiste de',
         'por que medio', 'a traves de que medio',
         'fuente de la candidatura', 'fuente de referencia', 'origen de la candidatura'
-      ])
+      ]) ||
+      /\b(?:how|where)\s+(?:did\s+you|have\s+you|you)\s+(?:(?:first|originally|initially|ever)\s+)?(?:hear|heard|learn|learned|find\s+out|found\s+out|find|found|discover|discovered|come\s+across|came\s+across|see|saw)\b/.test(blob) ||
+      /\b(?:como|donde)\s+(?:te\s+|nos\s+)?(?:has\s+)?(?:enteraste|enterado|conociste|conocido|encontraste|encontrado|viste|visto|supiste|oiste|escuchaste)(?:\s+(?:por\s+primera\s+vez|inicialmente|originalmente))?\b/.test(blob) ||
+      /\b(?:como|donde)\s+(?:por\s+primera\s+vez|inicialmente|originalmente)\s+(?:te\s+|nos\s+)?(?:enteraste|conociste|encontraste|viste|supiste|oiste|escuchaste)\b/.test(blob)
     ) {
       return 'referralSource';
     }
@@ -3289,12 +3302,27 @@
         };
       case 'city': {
         const cityWithCountry = [effectiveCity, effectiveCountry].filter(Boolean).join(', ');
+        const cityWithCountryEn = [effectiveCity, l.countryEn].filter(Boolean).join(', ');
+        const cityWithCountryEs = [effectiveCity, l.countryEs].filter(Boolean).join(', ');
+        const cityWithCountryIso = [effectiveCity, l.countryIso].filter(Boolean).join(', ');
         const isDropdownLike = Boolean(field && (field.isCustomSelect || (field.tagName || '').toLowerCase() === 'select'));
         return {
           kind,
           value: effectiveCity,
+          searchTerms: isDropdownLike
+            ? Array.from(new Set([effectiveCity, cityWithCountry].filter(Boolean)))
+            : undefined,
           optionCandidates: isDropdownLike
-            ? Array.from(new Set([cityWithCountry, l.city, l.state, l.province].filter(Boolean)))
+            ? Array.from(new Set([
+                cityWithCountry,
+                cityWithCountryEn,
+                cityWithCountryEs,
+                cityWithCountryIso,
+                effectiveCity,
+                l.city,
+                l.state,
+                l.province
+              ].filter(Boolean)))
             : Array.from(new Set([l.city, l.state, l.province, cityWithCountry].filter(Boolean)))
         };
       }
