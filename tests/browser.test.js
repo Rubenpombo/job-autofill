@@ -3080,3 +3080,306 @@ test('Browser regression: SAP SuccessFactors Upload a Resume vs Attach a Cover L
     await filledRun.cleanup();
   }
 });
+
+test('Browser E2E: respects manually attached CV (UI chip & cleared input) and skips already-filled fields on re-invocation after Add', async (t) => {
+  const buildManualCvHtml = (lang) => {
+    const isEs = lang === 'es';
+    return `<!doctype html>
+<html lang="${lang}">
+<head><meta charset="utf-8"><title>Manual CV Fixture (${lang})</title></head>
+<body>
+  <form>
+    <div class="resume-section">
+      <label for="resume-file">${isEs ? 'Currículum / CV *' : 'Resume / CV *'}</label>
+      <div class="uploaded-file-chip">
+        <span class="file-name">${isEs ? 'mi_cv_manual.pdf' : 'manual_resume_2026.pdf'}</span>
+        <button type="button">${isEs ? 'Eliminar archivo' : 'Remove file'}</button>
+      </div>
+      <input id="resume-file" name="resume" type="file" accept=".pdf,.doc,.docx" required>
+    </div>
+    <div class="field">
+      <label for="first-name">${isEs ? 'Nombre *' : 'First Name *'}</label>
+      <input id="first-name" type="text" required>
+    </div>
+    <div class="field">
+      <label for="email">${isEs ? 'Correo electrónico *' : 'Email *'}</label>
+      <input id="email" type="email" required>
+    </div>
+  </form>
+  <script>
+    window.__resumeChanges = 0;
+    document.getElementById('resume-file').addEventListener('change', () => { window.__resumeChanges++; });
+  </script>
+</body>
+</html>`;
+  };
+
+  const emptyHintWithCoverHtml = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Empty Resume Hint + Attached Cover</title></head>
+<body>
+  <form>
+    <div class="resume-section">
+      <label for="resume-file">Resume / CV *</label>
+      <p>Upload your resume (.pdf, .docx, e.g. resume.pdf)</p>
+      <input id="resume-file" name="resume" type="file" accept=".pdf,.doc,.docx" required>
+    </div>
+    <div class="cover-section">
+      <label for="cover-file">Cover Letter</label>
+      <div class="uploaded-file-chip"><span class="file-name">my_cover_letter.pdf</span><button type="button">Remove</button></div>
+      <input id="cover-file" name="cover_letter" type="file" accept=".pdf,.doc,.docx">
+    </div>
+  </form>
+  <script>
+    window.__resumeChanges = 0;
+    document.getElementById('resume-file').addEventListener('change', () => { window.__resumeChanges++; });
+  </script>
+</body>
+</html>`;
+
+  const reinvokeAfterAddHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Re-invoke After Add Fixture</title>
+  <style>
+    .hidden-extra { display: none; }
+    .choice-btn { padding: 6px 10px; border: 1px solid #999; background: #fff; cursor: pointer; }
+    .choice-btn.custom-picked { background: #16a34a; color: #fff; }
+    .combo-menu { display: none; border: 1px solid #ccc; padding: 4px; }
+    .combo-menu.open { display: block; }
+  </style>
+</head>
+<body>
+  <form>
+    <div class="field">
+      <label for="first-name">First Name *</label>
+      <input id="first-name" type="text" required>
+    </div>
+    <div class="field">
+      <label for="email">Email *</label>
+      <input id="email" type="email" required>
+    </div>
+    <div class="field">
+      <label for="country-select">Country *</label>
+      <select id="country-select" required>
+        <option value="">Select country</option>
+        <option value="ES">Spain</option>
+        <option value="FR">France</option>
+      </select>
+    </div>
+    <div class="field combo-wrap">
+      <label for="city-combo">City *</label>
+      <input id="city-combo" type="text" role="combobox" aria-autocomplete="list" aria-controls="city-menu" placeholder="Select city" required>
+      <div id="city-menu" class="combo-menu" role="listbox">
+        <div role="option" data-value="Madrid">Madrid</div>
+        <div role="option" data-value="Paris">Paris</div>
+      </div>
+      <div id="city-opaque-pill" class="opaque-chip"></div>
+    </div>
+    <fieldset class="field" id="relocate-group">
+      <legend>Are you willing to relocate?</legend>
+      <div class="choice-row">
+        <button type="button" class="choice-btn" id="reloc-yes">Yes</button>
+        <button type="button" class="choice-btn" id="reloc-no">No</button>
+      </div>
+    </fieldset>
+
+    <button type="button" id="add-more-btn">+ Add Links</button>
+    <div id="extra-section" class="hidden-extra">
+      <div class="field">
+        <label for="linkedin-url">LinkedIn URL</label>
+        <input id="linkedin-url" type="url">
+      </div>
+      <div class="field">
+        <label for="github-url">GitHub URL</label>
+        <input id="github-url" type="url">
+      </div>
+    </div>
+  </form>
+  <script>
+    window.__events = {
+      firstInput: 0,
+      emailInput: 0,
+      countryChange: 0,
+      cityComboOpens: 0,
+      cityOptionClicks: 0,
+      relocYesClicks: 0,
+      linkedinInput: 0,
+      githubInput: 0
+    };
+    document.getElementById('first-name').addEventListener('input', () => { window.__events.firstInput++; });
+    document.getElementById('email').addEventListener('input', () => { window.__events.emailInput++; });
+    document.getElementById('country-select').addEventListener('change', () => { window.__events.countryChange++; });
+    document.getElementById('linkedin-url').addEventListener('input', () => { window.__events.linkedinInput++; });
+    document.getElementById('github-url').addEventListener('input', () => { window.__events.githubInput++; });
+
+    const cityInput = document.getElementById('city-combo');
+    const cityMenu = document.getElementById('city-menu');
+    const cityPill = document.getElementById('city-opaque-pill');
+    cityInput.addEventListener('click', () => {
+      window.__events.cityComboOpens++;
+      cityMenu.classList.add('open');
+      cityInput.setAttribute('aria-expanded', 'true');
+    });
+    cityMenu.querySelectorAll('[role="option"]').forEach((opt) => {
+      opt.addEventListener('click', () => {
+        window.__events.cityOptionClicks++;
+        // Simulate SPA combobox that clears input.value and stores display in an unrecognized opaque element
+        cityInput.value = '';
+        cityPill.textContent = opt.textContent.trim();
+        cityMenu.classList.remove('open');
+        cityInput.setAttribute('aria-expanded', 'false');
+      });
+    });
+
+    const relocYes = document.getElementById('reloc-yes');
+    relocYes.addEventListener('click', () => {
+      window.__events.relocYesClicks++;
+      // Toggle custom class without ARIA selected attributes
+      relocYes.classList.toggle('custom-picked');
+    });
+
+    document.getElementById('add-more-btn').addEventListener('click', () => {
+      document.getElementById('extra-section').classList.remove('hidden-extra');
+    });
+  </script>
+</body>
+</html>`;
+
+  const server = await createFixtureServer({
+    '/manual-cv-en': buildManualCvHtml('en'),
+    '/manual-cv-es': buildManualCvHtml('es'),
+    '/empty-hint-cover': emptyHintWithCoverHtml,
+    '/reinvoke-after-add': reinvokeAfterAddHtml
+  });
+  const browser = await launchExtensionBrowser();
+  t.after(async () => {
+    await browser.close();
+    await server.close();
+  });
+
+  await seedStorage(browser);
+
+  // 1. Manually attached CV (EN & ES): input.files is empty (SPA cleared it), UI shows chip + remove button -> must NOT upload and must NOT flag as pending required
+  for (const [slug, expectedName, expectedFirst] of [
+    ['manual-cv-en', 'manual_resume_2026.pdf', 'Alex'],
+    ['manual-cv-es', 'mi_cv_manual.pdf', 'Alex Garcia Lopez']
+  ]) {
+    const run = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/${slug}`);
+    try {
+      const s = await browser.cdp.evaluate(
+        run.formSession,
+        `({
+          resumeChanges: window.__resumeChanges,
+          resumeFiles: Array.from(document.getElementById('resume-file').files).map(f => f.name),
+          first: document.getElementById('first-name').value,
+          email: document.getElementById('email').value
+        })`
+      );
+      assert.equal(s.resumeChanges, 0);
+      assert.deepEqual(s.resumeFiles, []);
+      assert.equal(s.first, expectedFirst);
+      assert.equal(s.email, 'alex.garcia@example.com');
+      assert.equal(run.popupResult.cvStatus, 'already_filled');
+      assert.match(run.popupResult.cvStatusText, new RegExp(expectedName.replace('.', '\\.')));
+      assert.ok(!run.popupResult.pendingRequiredItems.some((txt) => /resume|cv|curr[ií]culum/i.test(txt)));
+    } finally {
+      await run.cleanup();
+    }
+  }
+
+  // 2. Empty resume with format hint (.pdf, .docx, e.g. resume.pdf) + attached Cover Letter -> MUST still upload Resume
+  const hintRun = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/empty-hint-cover`);
+  try {
+    const s = await browser.cdp.evaluate(
+      hintRun.formSession,
+      `({
+        resumeChanges: window.__resumeChanges,
+        resumeFiles: Array.from(document.getElementById('resume-file').files).map(f => f.name)
+      })`
+    );
+    assert.equal(s.resumeChanges, 1);
+    assert.deepEqual(s.resumeFiles, ['alex_garcia_cv.pdf']);
+    assert.equal(hintRun.popupResult.cvStatus, 'uploaded');
+  } finally {
+    await hintRun.cleanup();
+  }
+
+  // 3. Re-invocation after clicking "+ Add Links": must skip all previously filled controls (including opaque combobox and non-ARIA button choice) and fill only newly revealed fields
+  await browser.cdp.evaluate(
+    browser.swSession,
+    `(async () => {
+      const k1 = globalThis.JobAutofillProfile.STORAGE_KEY;
+      const data = await chrome.storage.local.get(k1);
+      const prof = data[k1] || {};
+      prof.screening = Object.assign({}, prof.screening || {}, { willingToRelocate: 'yes' });
+      await chrome.storage.local.set({ [k1]: prof });
+      return true;
+    })()`
+  );
+
+  const formTab = await openFormTab(browser, `${server.baseUrl}/reinvoke-after-add`);
+  try {
+    const run1 = await runPopupOnTab(browser, formTab.tabId, { selectCvValue: '__skip__' });
+    await run1.closePopup();
+
+    const afterRun1 = await browser.cdp.evaluate(
+      formTab.formSession,
+      `({
+        events: Object.assign({}, window.__events),
+        first: document.getElementById('first-name').value,
+        email: document.getElementById('email').value,
+        country: document.getElementById('country-select').value,
+        cityPill: document.getElementById('city-opaque-pill').textContent,
+        relocPicked: document.getElementById('reloc-yes').classList.contains('custom-picked'),
+        linkedin: document.getElementById('linkedin-url').value,
+        github: document.getElementById('github-url').value
+      })`
+    );
+    assert.equal(afterRun1.first, 'Alex');
+    assert.equal(afterRun1.email, 'alex.garcia@example.com');
+    assert.equal(afterRun1.country, 'ES');
+    assert.equal(afterRun1.cityPill, 'Madrid');
+    assert.equal(afterRun1.relocPicked, true);
+    assert.equal(afterRun1.linkedin, '');
+    assert.equal(afterRun1.github, '');
+
+    // User clicks "+ Add Links" to reveal LinkedIn & GitHub inputs
+    await browser.cdp.evaluate(formTab.formSession, `document.getElementById('add-more-btn').click();`);
+
+    const run2 = await runPopupOnTab(browser, formTab.tabId, { selectCvValue: '__skip__' });
+    await run2.closePopup();
+
+    const afterRun2 = await browser.cdp.evaluate(
+      formTab.formSession,
+      `({
+        events: Object.assign({}, window.__events),
+        first: document.getElementById('first-name').value,
+        email: document.getElementById('email').value,
+        country: document.getElementById('country-select').value,
+        cityPill: document.getElementById('city-opaque-pill').textContent,
+        relocPicked: document.getElementById('reloc-yes').classList.contains('custom-picked'),
+        linkedin: document.getElementById('linkedin-url').value,
+        github: document.getElementById('github-url').value
+      })`
+    );
+
+    // Newly revealed fields are filled
+    assert.match(run2.popupResult.text, /Rellenados:\s*2(?!\d)/);
+    assert.match(run2.popupResult.text, /Omitidos:\s*[5-9](?!\d)/);
+    assert.equal(afterRun2.linkedin, 'https://www.linkedin.com/in/alex-garcia-example');
+    assert.equal(afterRun2.github, 'https://github.com/alexgarcia-example');
+
+    // Previously filled fields were NOT touched, re-opened, or re-clicked!
+    assert.equal(afterRun2.events.firstInput, afterRun1.events.firstInput);
+    assert.equal(afterRun2.events.emailInput, afterRun1.events.emailInput);
+    assert.equal(afterRun2.events.countryChange, afterRun1.events.countryChange);
+    assert.equal(afterRun2.events.cityComboOpens, afterRun1.events.cityComboOpens);
+    assert.equal(afterRun2.events.cityOptionClicks, afterRun1.events.cityOptionClicks);
+    assert.equal(afterRun2.events.relocYesClicks, afterRun1.events.relocYesClicks);
+    assert.equal(afterRun2.relocPicked, true);
+  } finally {
+    await formTab.close();
+  }
+});

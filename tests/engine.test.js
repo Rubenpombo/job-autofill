@@ -3768,3 +3768,62 @@ test('SAP SuccessFactors upload tiles and inner dialog inputs classify accuratel
     'ignore'
   );
 });
+
+test('Manual CV attachment detection helpers distinguish real attachments from format hints (EN/ES)', () => {
+  // Real attached document filenames (EN & ES)
+  assert.equal(engine.extractAttachedDocumentFilename('Uploaded: alex_garcia_resume.pdf'), 'alex_garcia_resume.pdf');
+  assert.equal(engine.extractAttachedDocumentFilename('CV adjunto: curriculum_alex_2026.docx'), 'curriculum_alex_2026.docx');
+  assert.equal(engine.extractAttachedDocumentFilename('resume.pdf'), 'resume.pdf');
+  assert.equal(engine.extractAttachedDocumentFilename('cv.pdf'), 'cv.pdf');
+  assert.equal(
+    engine.extractAttachedDocumentFilename('Selected file: Alex Garcia CV 2026.pdf', { allowSpaces: true }),
+    'Alex Garcia CV 2026.pdf'
+  );
+  assert.equal(
+    engine.extractAttachedDocumentFilename('Archivo adjunto: CV Alex Garcia.docx', { allowSpaces: true }),
+    'CV Alex Garcia.docx'
+  );
+  assert.equal(
+    engine.extractAttachedDocumentFilename('notes.txt', { allowTxt: true, allowSpaces: true }),
+    'notes.txt'
+  );
+
+  // Negative guards: format hints, parenthesized extensions, examples, URLs (EN & ES)
+  assert.equal(engine.extractAttachedDocumentFilename('Upload your resume (.pdf, .doc, .docx)'), '');
+  assert.equal(engine.extractAttachedDocumentFilename('Accepted file types: .pdf, .docx, .rtf, max 5MB'), '');
+  assert.equal(engine.extractAttachedDocumentFilename('Formatos aceptados: (.pdf, .docx, .odt)'), '');
+  assert.equal(engine.extractAttachedDocumentFilename('Upload your CV (e.g. resume.pdf)'), '');
+  assert.equal(engine.extractAttachedDocumentFilename('Sube tu curriculum (ej. cv.pdf)'), '');
+  assert.equal(engine.extractAttachedDocumentFilename('Download template: https://example.com/sample.pdf'), '');
+  assert.equal(engine.extractAttachedDocumentFilename('plain.txt', { allowTxt: false }), '');
+
+  // Remove / replace / delete file action labels (EN & ES)
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Remove resume'), { matched: true, kind: 'explicit' });
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Replace file'), { matched: true, kind: 'explicit' });
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Delete CV'), { matched: true, kind: 'explicit' });
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Upload a new resume'), { matched: true, kind: 'explicit' });
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Eliminar CV'), { matched: true, kind: 'explicit' });
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Reemplazar archivo'), { matched: true, kind: 'explicit' });
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Quitar adjunto'), { matched: true, kind: 'explicit' });
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Subir otro curriculum'), { matched: true, kind: 'explicit' });
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Remove'), { matched: true, kind: 'generic' });
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Eliminar'), { matched: true, kind: 'generic' });
+
+  // Negative guards: repeatable section actions and form navigation
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Remove experience'), { matched: false, kind: '' });
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Delete education'), { matched: false, kind: '' });
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Eliminar experiencia'), { matched: false, kind: '' });
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Eliminar formacion'), { matched: false, kind: '' });
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Cancel'), { matched: false, kind: '' });
+  assert.deepEqual(engine.isFileAttachmentActionLabel('Cerrar'), { matched: false, kind: '' });
+
+  // Uploaded status text (EN & ES) with negative guards
+  assert.equal(engine.isAttachedDocumentStatusText('Resume uploaded'), true);
+  assert.equal(engine.isAttachedDocumentStatusText('File successfully attached'), true);
+  assert.equal(engine.isAttachedDocumentStatusText('CV adjuntado correctamente'), true);
+  assert.equal(engine.isAttachedDocumentStatusText('Archivo subido'), true);
+  assert.equal(engine.isAttachedDocumentStatusText('No file uploaded'), false);
+  assert.equal(engine.isAttachedDocumentStatusText('Resume upload failed'), false);
+  assert.equal(engine.isAttachedDocumentStatusText('Please upload your resume'), false);
+  assert.equal(engine.isAttachedDocumentStatusText('No se ha subido ningun archivo'), false);
+});

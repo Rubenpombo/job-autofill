@@ -3825,6 +3825,95 @@
       /\b(resume|cv|curriculum|curriculo|file|archivo|document|documento|profile|perfil|application|solicitud)\b/.test(norm);
   }
 
+  const DOC_EXAMPLE_CONTEXT_RX =
+    /\b(?:e\.?\s*g\.?|eg|ej\.?|example|ejemplo|sample|muestra|like|como|such\s+as|format|formats|formato|formatos|accepted|aceptados?|supported|soportados?|allowed|permitidos?|types?|tipos?)\s*[:(]?\s*$/i;
+  const DOC_GENERIC_STEM_RX =
+    /^(?:example|sample|ejemplo|template|plantilla|resume|cv|curriculum|curriculo|document|documento|file|archivo|my[_-]?cv|mi[_-]?cv|my[_-]?resume|myfile|firstname[_-]?lastname|nombre[_-]?apellido)$/i;
+
+  function extractAttachedDocumentFilename(rawText, options) {
+    const opts = options || {};
+    const allowTxt = Boolean(opts.allowTxt);
+    const allowSpaces = Boolean(opts.allowSpaces);
+    let text = String(rawText || '').replace(/\s+/g, ' ').trim();
+    if (!text) return '';
+
+    const extGroup = allowTxt ? 'pdf|docx?|rtf|odt|txt' : 'pdf|docx?|rtf|odt';
+
+    if (allowSpaces) {
+      const stripped = text.replace(
+        /^(?:selected\s+file|uploaded\s+file|attached\s+file|current\s+(?:resume|cv|file)|resume|cv|file|archivo(?:\s+adjunto|\s+seleccionado|\s+subido)?|fichero|documento|curr[ií]culum)\s*[:\-]\s*/i,
+        ''
+      );
+      const spacedRx = new RegExp(
+        `([A-Za-z0-9\\u00C0-\\u024F][A-Za-z0-9\\u00C0-\\u024F._() \\-+]{0,120}\\.(?:${extGroup}))\\b`,
+        'gi'
+      );
+      let m;
+      while ((m = spacedRx.exec(stripped)) !== null) {
+        const candidate = m[1].trim();
+        const stem = candidate.replace(/\.[^.]+$/, '').trim();
+        const prefix = stripped.slice(Math.max(0, m.index - 45), m.index);
+        if (/(?:https?:\/\/|www\.|@)\S*$/i.test(prefix)) continue;
+        if (DOC_EXAMPLE_CONTEXT_RX.test(prefix) && DOC_GENERIC_STEM_RX.test(stem)) continue;
+        return candidate;
+      }
+      return '';
+    }
+
+    const tokenRx = new RegExp(
+      `(^|[\\s:;,(\\[{"'\\u2018\\u201C])([A-Za-z0-9\\u00C0-\\u024F][A-Za-z0-9\\u00C0-\\u024F._\\-+]*\\.(?:${extGroup}))\\b`,
+      'gi'
+    );
+    let m;
+    while ((m = tokenRx.exec(text)) !== null) {
+      const candidate = m[2].trim();
+      const stem = candidate.replace(/\.[^.]+$/, '').trim();
+      const matchStart = m.index + m[1].length;
+      const prefix = text.slice(Math.max(0, matchStart - 45), matchStart);
+      if (/(?:https?:\/\/|www\.|@)\S*$/i.test(prefix)) continue;
+      if (DOC_EXAMPLE_CONTEXT_RX.test(prefix) && DOC_GENERIC_STEM_RX.test(stem)) continue;
+      return candidate;
+    }
+    return '';
+  }
+
+  const FILE_ACTION_NEGATIVE_RX =
+    /\b(?:experience|education|school|university|employment|work\s+history|job|position|role|language|languages|skill|skills|certification|award|project|reference|experiencia|educacion|formacion|estudios|universidad|empleo|puesto|idioma|idiomas|habilidad|habilidades|certificacion|proyecto|referencia|cancel|cancelar|close|cerrar|submit|enviar|apply|aplicar|next|siguiente|continue|continuar|save|guardar|back|atras)\b/;
+  const FILE_ACTION_VERB_RX =
+    /\b(?:remove|delete|clear|discard|detach|replace|change|swap|reupload|re\s+upload|download|eliminar|borrar|quitar|descartar|desadjuntar|reemplazar|sustituir|cambiar|descargar)\b/;
+  const FILE_ACTION_NOUN_RX =
+    /\b(?:resume|cv|c\.v\.?|curriculum|curriculo|hoja\s+de\s+vida|file|attachment|document|upload|archivo|fichero|adjunto|documento)\b/;
+  const FILE_ACTION_REUPLOAD_RX =
+    /\b(?:reupload|re\s+upload|volver\s+a\s+subir|(?:upload|attach|subir|adjuntar|cargar)\s+(?:a\s+|an\s+|un\s+|una\s+)?(?:new|another|different|otro|otra|nuevo|nueva|diferente)\s+(?:resume|cv|curriculum|file|document|archivo|documento))\b/;
+  const FILE_ACTION_GENERIC_RX =
+    /^(?:remove|delete|replace|clear|change|eliminar|borrar|quitar|reemplazar|sustituir|cambiar)$/;
+
+  function isFileAttachmentActionLabel(rawText) {
+    const sem = toSemanticText(rawText || '');
+    if (!sem || sem.length > 90) return { matched: false, kind: '' };
+    if (FILE_ACTION_NEGATIVE_RX.test(sem)) return { matched: false, kind: '' };
+    if (FILE_ACTION_REUPLOAD_RX.test(sem)) return { matched: true, kind: 'explicit' };
+    if (FILE_ACTION_VERB_RX.test(sem) && FILE_ACTION_NOUN_RX.test(sem)) {
+      return { matched: true, kind: 'explicit' };
+    }
+    if (FILE_ACTION_GENERIC_RX.test(sem)) {
+      return { matched: true, kind: 'generic' };
+    }
+    return { matched: false, kind: '' };
+  }
+
+  const ATTACHED_STATUS_NEGATIVE_RX =
+    /\b(?:not|no|never|failed|fail|error|unable|cannot|cant|invalid|please|must|required|mandatory|max|maximum|limit|size|sin|fallo|fallido|invalido|por\s+favor|debe|obligatorio|requerido|tamano|maximo|arrastra|drag|drop|select|choose|selecciona|elige)\b/;
+  const ATTACHED_STATUS_POSITIVE_RX =
+    /\b(?:(?:resume|cv|curriculum|curriculo|hoja\s+de\s+vida|file|document|archivo|fichero|documento)\s+(?:uploaded|attached|added|saved|selected|received|ready|subido|adjuntado|adjunto|cargado|anadido|agregado|guardado|seleccionado|recibido|listo)|(?:successfully|already)\s+(?:uploaded|attached)|(?:subido|adjuntado|cargado)\s+(?:correctamente|con\s+exito|exitosamente))\b/;
+
+  function isAttachedDocumentStatusText(rawText) {
+    const sem = toSemanticText(rawText || '');
+    if (!sem || sem.length > 120) return false;
+    if (ATTACHED_STATUS_NEGATIVE_RX.test(sem)) return false;
+    return ATTACHED_STATUS_POSITIVE_RX.test(sem);
+  }
+
   const MONTH_NAMES_EN = [
     'January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December'
@@ -4069,6 +4158,9 @@
     classifyFileInput,
     classifyUploadControl,
     isMediaOnlyFileAccept,
+    extractAttachedDocumentFilename,
+    isFileAttachmentActionLabel,
+    isAttachedDocumentStatusText,
     detectRepeatableContext,
     classifyRepeatableField,
     resolveRepeatableFieldValue,

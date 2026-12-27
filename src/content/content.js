@@ -12,6 +12,7 @@
   const CV_MARK_ATTR = 'data-job-autofill-cv-mark';
   const TOAST_ID = 'job-autofill-toast-root';
   const FIELD_PROVENANCE = new WeakMap();
+  const EXPANDED_SECTIONS = new WeakSet();
   const atsCaptureState = {
     active: false,
     baseline: null,
@@ -49,8 +50,48 @@
     FIELD_PROVENANCE.set(el, {
       origin: 'user',
       value: getControlTrackedValue(el),
-      userTouched: true
+      userTouched: true,
+      unreadableState: false
     });
+  }
+
+  function recordExtensionFill(el, info) {
+    if (!el) return;
+    FIELD_PROVENANCE.set(el, Object.assign({
+      origin: 'extension',
+      value: getControlTrackedValue(el),
+      userTouched: false,
+      unreadableState: false
+    }, info || {}));
+  }
+
+  function wasFilledByExtension(el) {
+    if (!el) return false;
+    const entry = FIELD_PROVENANCE.get(el);
+    return Boolean(entry && entry.origin === 'extension' && !entry.userTouched);
+  }
+
+  function wasFilledByExtensionUnreadable(el) {
+    if (!el) return false;
+    const entry = FIELD_PROVENANCE.get(el);
+    return Boolean(entry && entry.origin === 'extension' && !entry.userTouched && entry.unreadableState);
+  }
+
+  function recordExtensionGroupFill(elements, containerEl, info) {
+    const list = Array.isArray(elements) ? elements : [];
+    for (const el of list) {
+      recordExtensionFill(el, info);
+    }
+    if (containerEl && info && info.unreadableState) {
+      recordExtensionFill(containerEl, info);
+    }
+  }
+
+  function wasGroupFilledByExtension(elements, containerEl) {
+    const list = Array.isArray(elements) ? elements : [];
+    if (list.some((el) => wasFilledByExtension(el))) return true;
+    if (containerEl && wasFilledByExtensionUnreadable(containerEl)) return true;
+    return false;
   }
 
   document.addEventListener('input', (event) => {
@@ -1058,16 +1099,23 @@
         matches = engine.pickMatchingOptions(opts, list);
       }
       if (!matches.length) return { ok: false, isSubstitution: false, matchedText: '' };
-      for (const m of matches) {
-        if (m.el) m.el.selected = true;
+      extensionWritingEl = el;
+      try {
+        for (const m of matches) {
+          if (m.el) m.el.selected = true;
+        }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+      } finally {
+        extensionWritingEl = null;
       }
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      el.dispatchEvent(new Event('blur', { bubbles: true }));
+      const joined = matches.map((m) => m.text || m.value).filter(Boolean).join(', ');
+      recordExtensionFill(el, { value: joined });
       return {
         ok: true,
         isSubstitution: false,
-        matchedText: matches.map((m) => m.text || m.value).filter(Boolean).join(', ')
+        matchedText: joined
       };
     }
 
@@ -1075,19 +1123,26 @@
     const match = matchRes && matchRes.match;
     if (!match) return { ok: false, isSubstitution: false, matchedText: '' };
 
-    const descriptor = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value');
-    if (descriptor && typeof descriptor.set === 'function') {
-      descriptor.set.call(el, match.value);
-    } else {
-      el.value = match.value;
+    extensionWritingEl = el;
+    try {
+      const descriptor = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value');
+      if (descriptor && typeof descriptor.set === 'function') {
+        descriptor.set.call(el, match.value);
+      } else {
+        el.value = match.value;
+      }
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new Event('blur', { bubbles: true }));
+    } finally {
+      extensionWritingEl = null;
     }
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    el.dispatchEvent(new Event('blur', { bubbles: true }));
+    const matchedText = String(match.text || match.value || '').trim();
+    recordExtensionFill(el, { value: matchedText });
     return {
       ok: true,
       isSubstitution: Boolean(matchRes.isSubstitution),
-      matchedText: String(match.text || match.value || '').trim()
+      matchedText
     };
   }
 
@@ -1119,12 +1174,22 @@
     if (el.tagName.toLowerCase() === 'input') {
       const inputVal = (el.value || '').trim();
       if (inputVal) return inputVal;
-      const wrapper = el.closest('.select__control, [class*="control" i], [data-automation-id*="select"]');
+      const wrapper = el.closest('.select__control, [class*="control" i], [data-automation-id*="select"], [data-automation-id="multiselectInputContainer"]');
       if (wrapper) {
         const singleVal = wrapper.querySelector(
           '.select__single-value, [class*="singleValue" i], [class*="single-value" i], [class*="selectedValue" i], [data-automation-id="selectedItem"]'
         );
         if (singleVal) return (singleVal.textContent || '').trim();
+        const multiVals = wrapper.querySelectorAll(
+          '.select__multi-value__label, .MuiChip-label, .choices__item--selectable, [data-automation-id="selectedItemList"] li, [class*="multiValue" i] [class*="label" i]'
+        );
+        if (multiVals.length > 0) {
+          const joined = Array.from(multiVals)
+            .map((n) => (n.textContent || '').trim())
+            .filter(Boolean)
+            .join(', ');
+          if (joined) return joined;
+        }
       }
       const formField = el.closest('[data-automation-id*="formField"]');
       if (formField && countFormControls(formField) === 1) {
@@ -1922,13 +1987,19 @@
     const useProxy = Boolean(proxy && (!isElementVisible(inputEl, true) || isVisuallyTinyOrClipped(inputEl)));
     const clickTarget = useProxy ? proxy : inputEl;
     if (Boolean(inputEl.checked) !== Boolean(shouldCheck)) {
-      clickLikeUser(clickTarget);
-      if (Boolean(inputEl.checked) !== Boolean(shouldCheck)) {
-        setInputCheckedNative(inputEl, Boolean(shouldCheck));
-      } else {
-        inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+      extensionWritingEl = inputEl;
+      try {
+        clickLikeUser(clickTarget);
+        if (Boolean(inputEl.checked) !== Boolean(shouldCheck)) {
+          setInputCheckedNative(inputEl, Boolean(shouldCheck));
+        } else {
+          inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      } finally {
+        extensionWritingEl = null;
       }
     }
+    recordExtensionFill(inputEl, { value: String(Boolean(shouldCheck)) });
     return useProxy ? proxy : inputEl;
   }
 
@@ -2482,6 +2553,7 @@
       );
       for (const sec of sections) {
         if (!isElementVisible(sec, true)) continue;
+        if (EXPANDED_SECTIONS.has(sec)) continue;
         const headerEl = sec.querySelector('h1, h2, h3, h4, legend, [data-automation-id*="Header"]');
         const headerTxt = headerEl ? getCleanNodeText(headerEl, null) : (sec.getAttribute('aria-label') || '');
         if (detectSectionRepeatableGroup(headerTxt, engine) !== g.key) continue;
@@ -2493,9 +2565,19 @@
           if (blk && sec.contains(blk)) existingBlocks.add(blk);
         }
 
+        // If controls inside this section were already filled by the extension on a previous run
+        // and block containers were not recognized, avoid clicking Add again on re-invocation.
+        if (existingBlocks.size === 0 && inputs.some((inp) => wasFilledByExtension(inp))) {
+          EXPANDED_SECTIONS.add(sec);
+          break;
+        }
+
         // Only expand if we have fewer blocks than profile entries (cap at 5 clicks)
         const needed = Math.min(5, g.desired - existingBlocks.size);
-        if (needed <= 0) break;
+        if (needed <= 0) {
+          EXPANDED_SECTIONS.add(sec);
+          break;
+        }
 
         for (let k = 0; k < needed; k++) {
           const btns = querySelectorAllDeep(sec, 'button, [role="button"]');
@@ -2504,6 +2586,7 @@
           clickLikeUser(addBtn);
           await sleep(250);
         }
+        EXPANDED_SECTIONS.add(sec);
         break;
       }
     }
@@ -2572,10 +2655,12 @@
         fallbackLabel = 'Casilla obligatoria';
         markTargetEl = getChoiceProxyElement(el) || el;
       } else if (isCustomSelect) {
-        isEmpty = looksLikePlaceholderText(getCustomSelectText(el), extractLabelText(el), engine);
+        isEmpty =
+          !wasFilledByExtensionUnreadable(el) &&
+          looksLikePlaceholderText(getCustomSelectText(el), extractLabelText(el), engine);
         fallbackLabel = 'Desplegable obligatorio';
       } else if (tag === 'select') {
-        isEmpty = !isSelectFilled(el);
+        isEmpty = !isSelectFilled(el) && !wasFilledByExtension(el);
         fallbackLabel = 'Selector obligatorio';
       } else {
         isEmpty = !(el.value || '').trim();
@@ -2846,9 +2931,9 @@
       if (item.kindType === 'radioGroup') {
         for (const r of item.radios) handledGroupMemberEls.add(r);
         const checkedRadio = item.radios.find((r) => r.checked);
-        const alreadyChecked = Boolean(checkedRadio);
+        const alreadyChecked = Boolean(checkedRadio) || wasGroupFilledByExtension(item.radios, item.containerEl);
         if (alreadyChecked && (!opts.overwrite || !hasOptionCandidates(resolved))) {
-          if (checkedRadio) {
+          if (checkedRadio && !wasFilledByExtension(checkedRadio)) {
             const stateText = getOptionTextForElement(checkedRadio) || checkedRadio.value || 'marcada';
             maybeFlagPrecheckedMarketingChoice(
               item.meta,
@@ -2872,6 +2957,10 @@
           const match = matchRes && matchRes.match;
           if (match && match.el) {
             const visualEl = selectChoiceInput(match.el, true);
+            recordExtensionGroupFill([match.el], item.containerEl, {
+              value: match.text || match.value || 'true',
+              unreadableState: !match.el.checked
+            });
             didMutateChoiceOrSelect = true;
             if (matchRes.isSubstitution) {
               markElement(visualEl, 'review');
@@ -2907,7 +2996,8 @@
 
       if (item.kindType === 'checkboxGroup') {
         for (const c of item.checkboxes) handledGroupMemberEls.add(c);
-        const alreadyChecked = item.checkboxes.some((c) => c.checked);
+        const alreadyChecked =
+          item.checkboxes.some((c) => c.checked) || wasGroupFilledByExtension(item.checkboxes, item.containerEl);
         if (alreadyChecked && !opts.overwrite) {
           skipped++;
           continue;
@@ -2981,9 +3071,9 @@
       if (item.kindType === 'choiceGroup') {
         for (const o of item.optionEls) handledGroupMemberEls.add(o);
         const selectedOpt = item.optionEls.find((o) => isChoiceOptionSelected(o));
-        const alreadySelected = Boolean(selectedOpt);
+        const alreadySelected = Boolean(selectedOpt) || wasGroupFilledByExtension(item.optionEls, item.containerEl);
         if (alreadySelected && (!opts.overwrite || !hasOptionCandidates(resolved))) {
-          if (selectedOpt) {
+          if (selectedOpt && !wasFilledByExtension(selectedOpt)) {
             const stateText = getOptionTextForElement(selectedOpt) || getOptionValueForElement(selectedOpt) || 'marcada';
             maybeFlagPrecheckedMarketingChoice(
               item.meta,
@@ -3018,6 +3108,11 @@
                 }
                 markElement(m.el, 'filled');
               }
+              const matchedEls = matches.map((m) => m.el).filter(Boolean);
+              recordExtensionGroupFill(matchedEls, item.containerEl, {
+                value: matches.map((m) => m.text || m.value).filter(Boolean).join(', '),
+                unreadableState: !matchedEls.some((o) => isChoiceOptionSelected(o))
+              });
               didMutateChoiceOrSelect = true;
               filled++;
               continue;
@@ -3029,6 +3124,10 @@
               if (!isChoiceOptionSelected(match.el)) {
                 clickLikeUser(match.el);
               }
+              recordExtensionGroupFill([match.el], item.containerEl, {
+                value: match.text || match.value || '',
+                unreadableState: !isChoiceOptionSelected(match.el)
+              });
               didMutateChoiceOrSelect = true;
               if (matchRes.isSubstitution) {
                 markElement(match.el, 'review');
@@ -3067,7 +3166,7 @@
 
       if (type === 'checkbox') {
         if (resolved && resolved.checked) {
-          if (!el.checked) {
+          if (!el.checked && (!wasFilledByExtension(el) || opts.overwrite)) {
             const visualEl = selectChoiceInput(el, true);
             markElement(visualEl, 'filled');
             didMutateChoiceOrSelect = true;
@@ -3076,7 +3175,7 @@
             skipped++;
           }
         } else if (el.checked) {
-          if (isMarketingOptInMeta(item.meta) && !isStandaloneCheckboxRequired(el)) {
+          if (!wasFilledByExtension(el) && isMarketingOptInMeta(item.meta) && !isStandaloneCheckboxRequired(el)) {
             markElement(getChoiceProxyElement(el) || el, 'review');
             pendingReview.push(formatPrecheckedMarketingReviewLabel(item.meta, 'marcada'));
           }
@@ -3095,21 +3194,30 @@
       if (item.kindType === 'customSelect') {
         const currentText = getCustomSelectText(el);
         const looksPlaceholder = looksLikePlaceholderText(currentText, item.meta.label, engine);
-        if (!looksPlaceholder && (!opts.overwrite || !hasOptionCandidates(resolved))) {
-          maybeFlagPrecheckedMarketingChoice(
-            item.meta,
-            isRequiredField(el, item.meta),
-            el,
-            currentText,
-            pendingReview,
-            engine
-          );
+        const alreadyFilledByExtUnreadable = wasFilledByExtensionUnreadable(el);
+        const alreadyFilled = !looksPlaceholder || alreadyFilledByExtUnreadable;
+        if (alreadyFilled && (!opts.overwrite || !hasOptionCandidates(resolved))) {
+          if (!looksPlaceholder && !wasFilledByExtension(el)) {
+            maybeFlagPrecheckedMarketingChoice(
+              item.meta,
+              isRequiredField(el, item.meta),
+              el,
+              currentText,
+              pendingReview,
+              engine
+            );
+          }
           skipped++;
           continue;
         }
         if (hasOptionCandidates(resolved)) {
           const selectRes = await setCustomSelectValue(el, resolved, engine);
           if (selectRes && selectRes.ok) {
+            const postText = getCustomSelectText(el);
+            recordExtensionFill(el, {
+              value: selectRes.matchedText || postText,
+              unreadableState: looksLikePlaceholderText(postText, item.meta.label, engine)
+            });
             didMutateChoiceOrSelect = true;
             if (selectRes.isSubstitution) {
               markElement(el, 'review');
@@ -3121,7 +3229,7 @@
             continue;
           }
         }
-        if (looksPlaceholder) {
+        if (!alreadyFilled) {
           if (isRequiredField(el, item.meta)) {
             markElement(el, 'pending');
             handledEmptyRequiredEls.add(el);
@@ -3137,18 +3245,20 @@
       }
 
       if (tag === 'select') {
-        const alreadyFilled = isSelectFilled(el);
+        const alreadyFilled = isSelectFilled(el) || wasFilledByExtension(el);
         if (alreadyFilled && (!opts.overwrite || !hasOptionCandidates(resolved))) {
-          const selectedOpt = el.options && el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
-          const stateText = selectedOpt ? (selectedOpt.textContent || selectedOpt.value || '').trim() : '';
-          maybeFlagPrecheckedMarketingChoice(
-            item.meta,
-            isRequiredField(el, item.meta),
-            el,
-            stateText,
-            pendingReview,
-            engine
-          );
+          if (!wasFilledByExtension(el)) {
+            const selectedOpt = el.options && el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
+            const stateText = selectedOpt ? (selectedOpt.textContent || selectedOpt.value || '').trim() : '';
+            maybeFlagPrecheckedMarketingChoice(
+              item.meta,
+              isRequiredField(el, item.meta),
+              el,
+              stateText,
+              pendingReview,
+              engine
+            );
+          }
           skipped++;
           continue;
         }
@@ -3624,7 +3734,154 @@
     return hasRequiredWrapperIndicator(triggerBtn || wrapper, triggerBtn ? [triggerBtn] : [wrapper]);
   }
 
-  function inspectCustomUploadState(wrapper, triggerBtn, category) {
+  function findResumeAttachmentContainer(input) {
+    if (!input) return null;
+    let highestSingle = input.parentElement;
+    let curr = input.parentElement;
+    for (let depth = 0; depth < 7 && curr && curr !== document.body && curr !== document.documentElement; depth++) {
+      if (curr.tagName === 'FORM' || curr.tagName === 'SECTION') {
+        const fileCount = curr.querySelectorAll('input[type="file"]:not([disabled])').length;
+        if (fileCount === 1 && countFormControls(curr) === 0) {
+          highestSingle = curr;
+        }
+        break;
+      }
+      const fileCount = curr.querySelectorAll('input[type="file"]:not([disabled])').length;
+      if (fileCount > 1 || countFormControls(curr) > 0) {
+        break;
+      }
+      highestSingle = curr;
+      curr = curr.parentElement;
+    }
+    return highestSingle || findFileInputWrapper(input) || input.parentElement;
+  }
+
+  const ATTACHED_FILENAME_NODE_SELECTOR =
+    'b-file, [filename], [data-filename], [data-file-name], ' +
+    '[data-automation-id="file-upload-item"], [data-automation-id="file-upload-item-name"], ' +
+    '[data-automation-id="file-upload-successful"], .uppy-Dashboard-Item-name, ' +
+    '.filename, .file-name, .chosen, [id*="resume_filename" i], [id*="cv_filename" i], ' +
+    '[class*="uploaded-file" i], [class*="attached-file" i], [class*="file-chip" i], ' +
+    '[class*="file-item" i], [class*="attachment-item" i], [class*="selected-file" i], ' +
+    '[data-testid*="file-name" i], [data-testid*="filename" i], [data-testid*="uploaded-file" i]';
+
+  function inspectAttachedResumeInContainer(container, triggerBtn, engine) {
+    if (!container) {
+      return { isSuccessFactors: false, alreadyFilled: false, existingName: '' };
+    }
+    if (isSuccessFactorsTile(container)) {
+      const sf = inspectSuccessFactorsTileState(container, 'resume');
+      return {
+        isSuccessFactors: true,
+        alreadyFilled: sf.confirmed,
+        existingName: sf.existingName
+      };
+    }
+
+    const extractName = (txt, opts) => {
+      if (engine && typeof engine.extractAttachedDocumentFilename === 'function') {
+        return engine.extractAttachedDocumentFilename(txt, opts);
+      }
+      const m = String(txt || '').match(/[A-Za-z0-9\u00C0-\u024F][A-Za-z0-9\u00C0-\u024F._\-+]*\.(?:pdf|docx?|rtf|odt)\b/i);
+      return m ? m[0] : '';
+    };
+
+    const nativeInputs = container.querySelectorAll('input[type="file"]:not([disabled])');
+    for (const inp of nativeInputs) {
+      if (inp.files && inp.files.length > 0 && inp.files[0] && inp.files[0].name) {
+        return {
+          isSuccessFactors: false,
+          alreadyFilled: true,
+          existingName: inp.files[0].name
+        };
+      }
+    }
+
+    const fileNodes = container.querySelectorAll(ATTACHED_FILENAME_NODE_SELECTOR);
+    for (const node of fileNodes) {
+      if (isSfElementHidden(node)) continue;
+      if (node.getAttribute('data-automation-id') === 'file-upload-successful') {
+        const innerName = extractName(getCleanNodeText(container, triggerBtn || null), { allowTxt: true, allowSpaces: true });
+        return { isSuccessFactors: false, alreadyFilled: true, existingName: innerName };
+      }
+      const attrName = (
+        node.getAttribute('filename') ||
+        node.getAttribute('data-filename') ||
+        node.getAttribute('data-file-name') ||
+        ''
+      ).trim();
+      if (attrName) {
+        return { isSuccessFactors: false, alreadyFilled: true, existingName: attrName };
+      }
+      const rawTxt = getCleanNodeText(node, triggerBtn || null);
+      if (!rawTxt) continue;
+      const parsed = extractName(rawTxt, { allowTxt: true, allowSpaces: true });
+      if (parsed) {
+        return { isSuccessFactors: false, alreadyFilled: true, existingName: parsed };
+      }
+      const autoId = (node.getAttribute('data-automation-id') || '').toLowerCase();
+      if (
+        (node.tagName === 'B-FILE' || autoId === 'file-upload-item' || autoId === 'file-upload-item-name') &&
+        !/^(no\s+file|ningun\s+archivo|none|empty|upload|attach|subir|adjuntar)/i.test(rawTxt)
+      ) {
+        return { isSuccessFactors: false, alreadyFilled: true, existingName: rawTxt.slice(0, 120) };
+      }
+    }
+
+    const downloadLinks = container.querySelectorAll('a[download], a[href]');
+    for (const link of downloadLinks) {
+      if (isSfElementHidden(link)) continue;
+      const dlAttr = (link.getAttribute('download') || '').trim();
+      const dlName = extractName(dlAttr || getCleanNodeText(link, null), { allowTxt: true, allowSpaces: true });
+      if (dlName) {
+        return { isSuccessFactors: false, alreadyFilled: true, existingName: dlName };
+      }
+    }
+
+    const containerText = getCleanNodeText(container, triggerBtn || null);
+    const textFilename = extractName(containerText, { allowTxt: false, allowSpaces: false });
+    if (textFilename) {
+      return { isSuccessFactors: false, alreadyFilled: true, existingName: textFilename };
+    }
+
+    if (engine && typeof engine.isFileAttachmentActionLabel === 'function') {
+      const hasOtherControls = countFormControls(container) > 0;
+      const multiFileInputs = container.querySelectorAll('input[type="file"]:not([disabled])').length > 1;
+      const actionNodes = container.querySelectorAll('button, a, [role="button"]');
+      for (const act of actionNodes) {
+        if (act === triggerBtn || isSfElementHidden(act) || (!isElementVisible(act, true) && !isIconTriggerVisible(act))) {
+          continue;
+        }
+        const actRaw = [
+          getCleanNodeText(act, null),
+          act.getAttribute('aria-label') || '',
+          act.getAttribute('title') || ''
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const check = engine.isFileAttachmentActionLabel(actRaw);
+        if (check.matched && (check.kind === 'explicit' || (!hasOtherControls && !multiFileInputs))) {
+          return { isSuccessFactors: false, alreadyFilled: true, existingName: '' };
+        }
+      }
+    }
+
+    if (engine && typeof engine.isAttachedDocumentStatusText === 'function') {
+      const statusNodes = container.querySelectorAll('[role="status"], [aria-live], p, span, div, small');
+      for (const st of statusNodes) {
+        if (st === triggerBtn || (triggerBtn && triggerBtn.contains(st)) || isSfElementHidden(st)) continue;
+        if (st.children.length > 3) continue;
+        const stTxt = getCleanNodeText(st, triggerBtn || null);
+        if (stTxt && stTxt.length <= 120 && engine.isAttachedDocumentStatusText(stTxt)) {
+          return { isSuccessFactors: false, alreadyFilled: true, existingName: '' };
+        }
+      }
+    }
+
+    return { isSuccessFactors: false, alreadyFilled: false, existingName: '' };
+  }
+
+  function inspectCustomUploadState(wrapper, triggerBtn, category, engine) {
     if (isSuccessFactorsTile(wrapper)) {
       const sf = inspectSuccessFactorsTileState(wrapper, category);
       return {
@@ -3633,13 +3890,18 @@
         existingName: sf.existingName
       };
     }
+    if (category === 'resume') {
+      return inspectAttachedResumeInContainer(wrapper, triggerBtn, engine);
+    }
     const bFile = wrapper.querySelector('b-file, [filename], [data-filename]');
     let existingName = bFile
       ? (bFile.getAttribute('filename') || bFile.getAttribute('data-filename') || getCleanNodeText(bFile, null))
       : '';
-    if (!existingName) {
-      const match = getCleanNodeText(wrapper, triggerBtn || null).match(/[^\s/\\]+\.(?:pdf|docx?|rtf|odt)\b/i);
-      if (match) existingName = match[0];
+    if (!existingName && engine && typeof engine.extractAttachedDocumentFilename === 'function') {
+      existingName = engine.extractAttachedDocumentFilename(getCleanNodeText(wrapper, triggerBtn || null), {
+        allowTxt: false,
+        allowSpaces: false
+      });
     }
     return {
       isSuccessFactors: false,
@@ -3667,7 +3929,7 @@
       seenWrappers.add(wrapper);
       const meta = buildCustomUploadMeta(wrapper, triggerBtn);
       const category = classifyControl(meta);
-      const state = inspectCustomUploadState(wrapper, triggerBtn, category);
+      const state = inspectCustomUploadState(wrapper, triggerBtn, category, engine);
       const buttonLabel = extractCustomUploadButtonLabel(wrapper, triggerBtn);
       const explicitLabel = extractCustomUploadLabel(wrapper, triggerBtn);
       const controlLabel = explicitLabel || (category === 'resume' ? 'CV / Resume' : meta.label || '');
@@ -3808,6 +4070,10 @@
       if (isInActiveUploadModal(inp)) continue;
       if (coveredContainers.some((c) => c.contains(inp))) continue;
       if (inp.files && inp.files.length > 0) continue;
+      const attachContainer = findResumeAttachmentContainer(inp);
+      if (attachContainer && inspectAttachedResumeInContainer(attachContainer, null, engine).alreadyFilled) {
+        continue;
+      }
       const meta = buildFileInputMeta(inp);
       if (!isRequiredField(inp, meta)) continue;
       const visualTarget = isElementVisible(inp, true) ? inp : (findFileInputWrapper(inp) || inp);
@@ -3870,6 +4136,41 @@
       let { fileInputs, resumeCandidates } = findFileInputCandidates(engine);
       let activeCustomControl = null;
       let preExistingInputs = new Set(fileInputs);
+
+      // Respect any manually (or previously) attached CV before touching inputs or clicking custom triggers.
+      if (!opts.overwrite) {
+        for (const inp of resumeCandidates) {
+          if (inp.files && inp.files.length > 0) {
+            return {
+              uploaded: false,
+              alreadyHasFile: true,
+              reason: 'already_has_file',
+              existingName: inp.files[0].name
+            };
+          }
+          const attachContainer = findResumeAttachmentContainer(inp);
+          if (attachContainer) {
+            const attachState = inspectAttachedResumeInContainer(attachContainer, null, engine);
+            if (attachState.alreadyFilled) {
+              return {
+                uploaded: false,
+                alreadyHasFile: true,
+                reason: 'already_has_file',
+                existingName: attachState.existingName || ''
+              };
+            }
+          }
+        }
+        const existingCustomControl = findCustomResumeUploadControl(engine);
+        if (existingCustomControl && existingCustomControl.kind === 'already_filled') {
+          return {
+            uploaded: false,
+            alreadyHasFile: true,
+            reason: 'already_has_file',
+            existingName: existingCustomControl.existingName || ''
+          };
+        }
+      }
 
       if (resumeCandidates.length === 0) {
         const customControl = findCustomResumeUploadControl(engine);

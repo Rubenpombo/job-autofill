@@ -396,6 +396,7 @@ async function runAutofillOnTab(tabId, tabUrl, options) {
             }
             if (r && r.alreadyHasFile) {
               alreadyFilledResult = r;
+              break;
             } else if (
               r &&
               (r.reason === 'manual_upload_control' ||
