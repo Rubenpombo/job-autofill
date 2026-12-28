@@ -320,6 +320,7 @@
       if (curr.nodeType !== 1) return;
       const tag = (curr.tagName || '').toUpperCase();
       if (tag === 'SCRIPT' || tag === 'STYLE') return;
+      if (curr !== node && (curr.getAttribute && curr.getAttribute('role') === 'tooltip')) return;
       if (
         stripControls &&
         curr !== node &&
@@ -1184,9 +1185,22 @@
     return false;
   }
 
+  function isDatePickerInput(el) {
+    if (!el || el.nodeType !== 1) return false;
+    return Boolean(
+      (el.classList && el.classList.contains('flatpickr-input')) ||
+      (el.getAttribute('aria-haspopup') || '').toLowerCase() === 'grid' ||
+      closestAcrossShadow(el, 'spl-date-picker, spl-date-field, oc-datepicker')
+    );
+  }
+
   function setNativeValue(el, value) {
     extensionWritingEl = el;
     try {
+      const isDatePicker = isDatePickerInput(el);
+      if (isDatePicker && typeof el.focus === 'function') {
+        el.focus();
+      }
       const tag = el.tagName.toLowerCase();
       const proto = tag === 'textarea'
         ? window.HTMLTextAreaElement.prototype
@@ -1202,13 +1216,20 @@
       }
       el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
       el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-      el.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+      if (isDatePicker) {
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true, cancelable: true }));
+        el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true }));
+        el.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, composed: true }));
+      } else {
+        el.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+      }
     } finally {
       extensionWritingEl = null;
     }
     FIELD_PROVENANCE.set(el, {
       origin: 'extension',
-      value: String(value || '').trim(),
+      value: String(el.value || value || '').trim(),
       userTouched: false
     });
   }
@@ -1336,7 +1357,7 @@
 
   function clickLikeUser(target) {
     if (!target) return;
-    const evtOpts = { bubbles: true, cancelable: true, view: window, button: 0, buttons: 1 };
+    const evtOpts = { bubbles: true, composed: true, cancelable: true, view: window, button: 0, buttons: 1 };
     if (typeof PointerEvent === 'function') {
       target.dispatchEvent(new PointerEvent('pointerdown', evtOpts));
     }
@@ -1381,11 +1402,17 @@
     '.MuiAutocomplete-option, .MuiMenuItem-root, [data-radix-collection-item], [class*="option"][id*="option"], ' +
     '.pac-item, spl-autocomplete-option, spl-option, spl-dropdown-item';
 
+  const MANUAL_LOCATION_OPTION_RX =
+    /\b(?:cannot find your city|click here to fill in manually|fill in manually|enter manually|no encuentras tu ciudad|haz clic aqui para rellenar|rellenar manualmente|introducir manualmente)\b/i;
+
   function filterLeafVisibleOptions(nodes, triggerEl) {
     const isItiTrigger = Boolean(triggerEl && triggerEl.closest('.iti'));
     const visible = nodes.filter((n) => {
       if (!isElementVisible(n, true)) return false;
       if (!isItiTrigger && n.closest('.iti__country-list, .iti__dropdown-content')) return false;
+      if (n.querySelector('spl-link-button, a[onclick*="return false"]')) return false;
+      const rawTxt = (n.textContent || '').trim();
+      if (MANUAL_LOCATION_OPTION_RX.test(rawTxt)) return false;
       return true;
     });
     return visible.filter((n) => !n.querySelector('[role="option"], [role="menuitem"]'));
@@ -1517,6 +1544,22 @@
     });
   }
 
+  const FREE_TEXT_COMBOBOX_KINDS = new Set([
+    'expJobTitle', 'expCompany', 'eduSchool',
+    'currentTitle', 'currentCompany', 'university', 'fieldOfStudy'
+  ]);
+
+  function allowsCustomComboboxValue(el, resolved) {
+    if (!el) return false;
+    const host = closestAcrossShadow(el, 'spl-autocomplete, [allowcustomvalues]');
+    if (host && host.hasAttribute('allowcustomvalues')) {
+      const attr = (host.getAttribute('allowcustomvalues') || '').trim().toLowerCase();
+      if (attr !== 'false') return true;
+    }
+    const ariaAuto = (el.getAttribute('aria-autocomplete') || '').toLowerCase();
+    return Boolean(ariaAuto === 'both' && resolved && FREE_TEXT_COMBOBOX_KINDS.has(resolved.kind));
+  }
+
   async function setCustomSelectValue(el, resolved, engine) {
     const candidates = resolved.optionCandidates;
     const fallbackValue = resolved.value;
@@ -1588,6 +1631,8 @@
         const searchTerms = Array.from(
           new Set(rawTerms.map((c) => String(c || '').trim()).filter((c) => c.length >= 2))
         ).slice(0, maxTerms);
+        const allowCustom = allowsCustomComboboxValue(el, resolved);
+        const maxEmptyWaitIdx = allowCustom ? 1 : 6;
         for (const term of searchTerms) {
           searchInput.focus();
           setInputValueKeepFocus(searchInput, term);
@@ -1598,12 +1643,13 @@
             if (optionNodes.length > 0) {
               matchRes = pickSingleMatchWithMeta(mapOptionNodes(optionNodes));
               if (matchRes.match) break;
-              if (!isDropdownLoading(el) && waitIdx >= 4) break;
-            } else if (!isDropdownLoading(el) && waitIdx >= 6) {
+              if (!isDropdownLoading(el) && waitIdx >= (allowCustom ? 2 : 4)) break;
+            } else if (!isDropdownLoading(el) && waitIdx >= maxEmptyWaitIdx) {
               break;
             }
           }
           if (matchRes.match) break;
+          if (allowCustom && optionNodes.length === 0) break;
         }
       }
     }
@@ -1615,6 +1661,13 @@
       }
       clickLikeUser(match.el);
       await sleep(80);
+      if (el.getAttribute('aria-expanded') === 'true') {
+        const optionHost = match.el.closest('spl-select-option, spl-dropdown-item');
+        if (optionHost && optionHost !== match.el) {
+          clickLikeUser(optionHost);
+          await sleep(80);
+        }
+      }
       return {
         ok: true,
         isSubstitution: Boolean(matchRes.isSubstitution),
@@ -1622,10 +1675,26 @@
       };
     }
 
+    if (allowsCustomComboboxValue(el, resolved) && resolved && resolved.value && searchInput) {
+      const customVal = String(resolved.value).trim();
+      searchInput.focus();
+      setInputValueKeepFocus(searchInput, customVal);
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true, cancelable: true }));
+      searchInput.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true }));
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, composed: true }));
+      searchInput.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+      await sleep(40);
+      return {
+        ok: true,
+        isSubstitution: false,
+        matchedText: customVal
+      };
+    }
+
     if (typedSearch && searchInput) {
       setInputValueKeepFocus(searchInput, '');
     }
-    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, composed: true }));
     return { ok: false, isSubstitution: false, matchedText: '' };
   }
 
@@ -2122,6 +2191,7 @@
         tagName: tag,
         type,
         isCustomSelect,
+        isDatePicker: isDatePickerInput(el),
         label,
         ariaLabel: el.getAttribute('aria-label') || '',
         ariaDescribedBy: getVisibleDescribedByText(el),
@@ -2703,11 +2773,24 @@
 
   function findRepeatableBlockContainer(el) {
     if (!el) return null;
+    // Check Education containers BEFORE Experience containers (SmartRecruiters sets data-test="experience-entry" on <oc-education-entry> host)
     return (
-      closestAcrossShadow(el, '[data-automation-id*="workExperience-"], [data-automation-id*="education-"]') ||
-      closestAcrossShadow(el, '[data-repeatable-item], [class*="experience-item" i], [class*="education-item" i], [class*="entry-item" i], fieldset') ||
+      closestAcrossShadow(el, 'oc-education-edit-form, [data-test*="education-edit-form" i], [data-test*="education-entry" i], oc-education-entry, [data-automation-id*="education-"]') ||
+      closestAcrossShadow(el, 'oc-experience-edit-form, [data-test*="experience-edit-form" i], [data-test*="experience-entry" i], oc-experience-entry, [data-automation-id*="workExperience-"]') ||
+      closestAcrossShadow(el, '[data-repeatable-item], [class*="experience-item" i], [class*="education-item" i], [class*="experience-edit-form" i], [class*="education-edit-form" i], [class*="entry-item" i], .entry, fieldset') ||
       null
     );
+  }
+
+  function inferRepeatableGroupFromBlock(block) {
+    if (!block || typeof block.matches !== 'function') return '';
+    if (block.matches('oc-education-edit-form, [data-test*="education-edit-form" i], [data-test*="education-entry" i], oc-education-entry, [data-automation-id*="education-"], [class*="education-item" i], [class*="education-edit-form" i]')) {
+      return 'education';
+    }
+    if (block.matches('oc-experience-edit-form, [data-test*="experience-edit-form" i], [data-test*="experience-entry" i], oc-experience-entry, [data-automation-id*="workExperience-"], [class*="experience-item" i], [class*="experience-edit-form" i]')) {
+      return 'experience';
+    }
+    return '';
   }
 
   function assignRepeatableEntryIndices(descriptors, engine) {
@@ -2719,14 +2802,16 @@
       if (typeof engine.detectRepeatableContext === 'function' && engine.detectRepeatableContext(item.meta)) {
         continue;
       }
-      const group = detectSectionRepeatableGroup(
-        [item.meta.sectionHeader, item.meta.groupLabel].filter(Boolean).join(' '),
-        engine
-      );
-      if (!group) continue;
-
       const block = findRepeatableBlockContainer(item.el);
       if (!block) continue;
+
+      const group =
+        inferRepeatableGroupFromBlock(block) ||
+        detectSectionRepeatableGroup(
+          [item.meta.sectionHeader, item.meta.groupLabel].filter(Boolean).join(' '),
+          engine
+        );
+      if (!group) continue;
 
       const list = groupBlocks[group];
       let idx = list.indexOf(block);
@@ -2876,8 +2961,10 @@
         let clicksSucceeded = 0;
         for (let k = 0; k < needed; k++) {
           const before = countState();
-          const btns = querySelectorAllDeep(sec, 'button, [role="button"], spl-button');
-          const addBtn = btns.find((b) => isSafeAddEntryButton(b, g.key, engine));
+          const nativeBtns = querySelectorAllDeep(sec, 'button, [role="button"]');
+          const addBtn =
+            nativeBtns.find((b) => isSafeAddEntryButton(b, g.key, engine)) ||
+            querySelectorAllDeep(sec, 'spl-button').find((b) => isSafeAddEntryButton(b, g.key, engine));
           if (!addBtn) break;
           clickLikeUser(addBtn);
           clicksSucceeded++;
@@ -2938,8 +3025,10 @@
           '[data-repeatable-item], [data-automation-id*="workExperience-"], [data-automation-id*="education-"], [class*="experience-item" i], [class*="education-item" i]'
         ).filter((n) => isElementVisible(n, true));
         if (entryItems.length > 0) continue;
-        const btns = querySelectorAllDeep(sec, 'button, [role="button"], spl-button');
-        const addBtn = btns.find((b) => isSafeAddEntryButton(b, groupKey, engine));
+        const nativeBtns = querySelectorAllDeep(sec, 'button, [role="button"]');
+        const addBtn =
+          nativeBtns.find((b) => isSafeAddEntryButton(b, groupKey, engine)) ||
+          querySelectorAllDeep(sec, 'spl-button').find((b) => isSafeAddEntryButton(b, groupKey, engine));
         markElement(addBtn || sec, 'pending', true);
         const cleanLabel = String(headerText || (groupKey === 'education' ? 'Education' : 'Experience'))
           .replace(/[*\u2731\uFE61\uFF0A]/g, '')

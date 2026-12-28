@@ -3982,9 +3982,14 @@
     const mNum = parseMonthNumber(monthRaw);
     const pad = mNum ? String(mNum).padStart(2, '0') : '01';
     const type = ((field && field.type) || '').toLowerCase();
+    const ph = normalizeText((field && field.placeholder) || '');
+    const isDatePicker = Boolean(
+      field &&
+      (field.isDatePicker || /\b(pick a date|elegir fecha|seleccionar fecha|select a date|choose a date)\b/.test(ph))
+    );
     if (type === 'month') return `${year}-${pad}`;
     if (type === 'date') return `${year}-${pad}-01`;
-    const ph = normalizeText((field && field.placeholder) || '');
+    if (isDatePicker) return `${pad}/${year}`;
     if (ph.includes('yyyy') && ph.includes('mm') && ph.indexOf('yyyy') < ph.indexOf('mm')) {
       return `${year}-${pad}`;
     }
@@ -4041,13 +4046,13 @@
       ) {
         return 'expCurrent';
       }
-      if (/\b(job title|role title|position title|position|role|puesto|cargo|titulo del puesto)\b/.test(blob) && !/\b(description|descripcion)\b/.test(blob)) {
+      if (/\b(job title|role title|position title|position|role|title|puesto|cargo|titulo del puesto|titulo)\b/.test(blob) && !/\b(description|descripcion)\b/.test(blob)) {
         return 'expJobTitle';
       }
       if (/\b(company|employer|organization|organisation|empresa|empleador|compania|organizacion)\b/.test(blob)) {
         return 'expCompany';
       }
-      if (/\b(location|city|ubicacion|ciudad|localidad)\b/.test(blob)) {
+      if (/\b(office location|work location|location|city|ubicacion de la oficina|ubicacion|ciudad|localidad)\b/.test(blob)) {
         return 'expLocation';
       }
       if (/\b(description|responsibilities|summary|achievements|role description|descripcion|funciones|responsabilidades|logros)\b/.test(blob) || tag === 'textarea') {
@@ -4071,6 +4076,15 @@
     }
 
     if (context.group === 'education') {
+      if (
+        type === 'checkbox' &&
+        /\b(currently attend|currently study|currently enrolled|still studying|en curso|estudiando actualmente|cursando actualmente)\b/.test(blob)
+      ) {
+        return 'eduCurrent';
+      }
+      if (/\b(location|city|ubicacion|ciudad|localidad)\b/.test(blob)) {
+        return 'eduLocation';
+      }
       if (/\b(school|university|institution|college|universidad|centro|institucion|escuela)\b/.test(blob)) {
         return 'eduSchool';
       }
@@ -4083,11 +4097,19 @@
       if (/\b(gpa|grade|average|nota media|calificacion|promedio)\b/.test(blob)) {
         return 'eduGpa';
       }
+      const phNorm = normalizeText((field && field.placeholder) || '');
+      const isDateLike = Boolean(
+        field &&
+        (field.isDatePicker ||
+          type === 'date' ||
+          type === 'month' ||
+          /\b(pick a date|elegir fecha|seleccionar fecha|select a date|choose a date)\b|mm\/yyyy|yyyy-mm/.test(phNorm))
+      );
       if (/\b(start|from|begin|inicio|desde)\b/.test(blob)) {
-        return 'eduStartYear';
+        return isDateLike ? 'eduStartDate' : 'eduStartYear';
       }
       if (/\b(end|to|graduat|finish|fin|hasta|graduacion|final)\b/.test(blob)) {
-        return 'eduEndYear';
+        return isDateLike ? 'eduEndDate' : 'eduEndYear';
       }
       return null;
     }
@@ -4101,17 +4123,58 @@
     const blob = buildSearchBlob(field);
     const lang = detectLanguage(blob);
 
+    const buildLocationAutocompleteResult = (rawLoc, kindName) => {
+      const l = (profile && profile.location) || {};
+      const trimmed = String(rawLoc || '').trim();
+      const baseCity = trimmed || l.city || '';
+      if (!baseCity) return null;
+      const isDropdownLike = Boolean(field && (field.isCustomSelect || (field.tagName || '').toLowerCase() === 'select'));
+      if (!isDropdownLike) {
+        return { kind: kindName, value: baseCity };
+      }
+      const effectiveCountry = lang === 'es' ? (l.countryEs || l.countryEn || '') : (l.countryEn || l.countryEs || '');
+      const hasComma = baseCity.includes(',');
+      const cityPart = hasComma ? baseCity.split(',')[0].trim() : baseCity;
+      const cityWithCountry = !hasComma && effectiveCountry ? `${baseCity}, ${effectiveCountry}` : baseCity;
+      const cityWithCountryEn = !hasComma && l.countryEn ? `${baseCity}, ${l.countryEn}` : '';
+      const cityWithCountryEs = !hasComma && l.countryEs ? `${baseCity}, ${l.countryEs}` : '';
+      const cityWithCountryIso = !hasComma && l.countryIso ? `${baseCity}, ${l.countryIso}` : '';
+      return {
+        kind: kindName,
+        value: baseCity,
+        searchTerms: Array.from(new Set([cityPart, cityWithCountry, baseCity].filter(Boolean))),
+        optionCandidates: Array.from(new Set([
+          cityWithCountry,
+          cityWithCountryEn,
+          cityWithCountryEs,
+          cityWithCountryIso,
+          baseCity,
+          cityPart,
+          !trimmed ? l.state : '',
+          !trimmed ? l.province : ''
+        ].filter(Boolean)))
+      };
+    };
+
     if (ctx.group === 'experience') {
       const list = Array.isArray(profile && profile.experience) ? profile.experience : [];
       const entry = list[ctx.index];
       if (!entry) return null;
       switch (kind) {
         case 'expJobTitle':
-          return entry.title ? { kind, value: entry.title } : null;
+          return entry.title
+            ? (field && field.isCustomSelect
+                ? { kind, value: entry.title, optionCandidates: [entry.title], searchTerms: [entry.title] }
+                : { kind, value: entry.title })
+            : null;
         case 'expCompany':
-          return entry.company ? { kind, value: entry.company } : null;
+          return entry.company
+            ? (field && field.isCustomSelect
+                ? { kind, value: entry.company, optionCandidates: [entry.company], searchTerms: [entry.company] }
+                : { kind, value: entry.company })
+            : null;
         case 'expLocation':
-          return entry.location ? { kind, value: entry.location } : null;
+          return entry.location ? buildLocationAutocompleteResult(entry.location, kind) : null;
         case 'expCurrent':
           return { kind, checked: Boolean(entry.current), value: entry.current ? (lang === 'es' ? 'Sí' : 'Yes') : 'No' };
         case 'expStartMonth': {
@@ -4151,8 +4214,15 @@
       switch (kind) {
         case 'eduSchool':
           return entry.school
-            ? { kind, value: entry.school, optionCandidates: getOptionSynonyms('university', entry.school, lang) }
+            ? {
+                kind,
+                value: entry.school,
+                optionCandidates: getOptionSynonyms('university', entry.school, lang),
+                searchTerms: field && field.isCustomSelect ? [entry.school] : undefined
+              }
             : null;
+        case 'eduLocation':
+          return buildLocationAutocompleteResult(entry.location || '', kind);
         case 'eduDegree':
           return entry.degree
             ? { kind, value: entry.degree, optionCandidates: getOptionSynonyms('highestDegree', entry.degree, lang) }
@@ -4161,10 +4231,21 @@
           return entry.fieldOfStudy
             ? { kind, value: entry.fieldOfStudy, optionCandidates: getOptionSynonyms('fieldOfStudy', entry.fieldOfStudy, lang) }
             : null;
+        case 'eduCurrent':
+          return { kind, checked: Boolean(entry.current), value: entry.current ? (lang === 'es' ? 'Sí' : 'Yes') : 'No' };
         case 'eduStartYear':
           return entry.startYear ? { kind, value: entry.startYear, optionCandidates: [entry.startYear] } : null;
+        case 'eduStartDate': {
+          const formatted = formatRepeatableDate(entry.startMonth || '', entry.startYear, field);
+          return formatted ? { kind, value: formatted } : null;
+        }
         case 'eduEndYear':
           return entry.endYear ? { kind, value: entry.endYear, optionCandidates: [entry.endYear] } : null;
+        case 'eduEndDate': {
+          if (entry.current) return null;
+          const formatted = formatRepeatableDate(entry.endMonth || '', entry.endYear, field);
+          return formatted ? { kind, value: formatted } : null;
+        }
         case 'eduGpa':
           return entry.gpa ? { kind, value: entry.gpa } : null;
         default:

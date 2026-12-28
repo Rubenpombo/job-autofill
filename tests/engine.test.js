@@ -3970,3 +3970,73 @@ test('Referral source adverb tolerance (EN/ES), work-auth placeholder hygiene, a
   ];
   assert.equal(engine.pickOptionForResolved(cityOptsEs, cityRes).value, 'madrid');
 });
+
+test('SmartRecruiters-style repeatable blocks (EN/ES): bare Title, Office/School location, allowcustomvalues, and month-year date pickers', () => {
+  const profile = normalizeProfile({
+    personal: { firstName: 'Alex', firstSurname: 'Garcia', email: 'alex@example.com' },
+    location: { city: 'Madrid', province: 'Madrid', state: 'Community of Madrid', countryEn: 'Spain', countryEs: 'Espana', countryIso: 'ES' },
+    experience: [
+      { title: 'Senior Engineer', company: 'Acme Analytics', location: 'Madrid', startMonth: '03', startYear: '2022', endMonth: '09', endYear: '2024' },
+      { title: 'Junior Developer', company: 'Northstar Labs', location: 'Bilbao', startMonth: '01', startYear: '2020', endMonth: '02', endYear: '2022' }
+    ],
+    education: [
+      { school: 'Universidad Complutense de Madrid', degree: 'Bachelor of Science', fieldOfStudy: 'Computer Science', startYear: '2016', endYear: '2020' }
+    ]
+  });
+
+  // Experience block (EN & ES)
+  const expTitleEn = { tagName: 'input', type: 'text', isCustomSelect: true, entryGroup: 'experience', entryIndex: 0, label: 'Title *' };
+  const expTitleEs = { tagName: 'input', type: 'text', isCustomSelect: true, entryGroup: 'experience', entryIndex: 1, label: 'Título *' };
+  assert.equal(engine.classifyRepeatableField(expTitleEn, { group: 'experience', index: 0 }), 'expJobTitle');
+  assert.equal(engine.classifyRepeatableField(expTitleEs, { group: 'experience', index: 1 }), 'expJobTitle');
+  assert.equal(engine.resolveRepeatableFieldValue('expJobTitle', profile, expTitleEn).value, 'Senior Engineer');
+  assert.equal(engine.resolveRepeatableFieldValue('expJobTitle', profile, expTitleEs).value, 'Junior Developer');
+
+  const expLocEn = { tagName: 'input', type: 'text', isCustomSelect: true, entryGroup: 'experience', entryIndex: 0, label: 'Office location' };
+  const expLocEs = { tagName: 'input', type: 'text', isCustomSelect: true, entryGroup: 'experience', entryIndex: 1, label: 'Ubicación de la oficina' };
+  assert.equal(engine.classifyRepeatableField(expLocEn, { group: 'experience', index: 0 }), 'expLocation');
+  assert.equal(engine.classifyRepeatableField(expLocEs, { group: 'experience', index: 1 }), 'expLocation');
+  const expLocRes = engine.resolveRepeatableFieldValue('expLocation', profile, expLocEn);
+  assert.equal(expLocRes.searchTerms[0], 'Madrid');
+  assert.ok(expLocRes.optionCandidates.includes('Madrid, Spain'));
+
+  const expFrom = { tagName: 'input', type: 'text', isDatePicker: true, placeholder: 'Pick a date', entryGroup: 'experience', entryIndex: 0, label: 'From *' };
+  const expToEs = { tagName: 'input', type: 'text', isDatePicker: true, placeholder: 'Elegir fecha', entryGroup: 'experience', entryIndex: 0, label: 'Hasta *' };
+  assert.equal(engine.classifyRepeatableField(expFrom, { group: 'experience', index: 0 }), 'expStartDate');
+  assert.equal(engine.classifyRepeatableField(expToEs, { group: 'experience', index: 0 }), 'expEndDate');
+  assert.equal(engine.resolveRepeatableFieldValue('expStartDate', profile, expFrom).value, '03/2022');
+  assert.equal(engine.resolveRepeatableFieldValue('expEndDate', profile, expToEs).value, '09/2024');
+
+  // Education block (EN & ES)
+  const eduInstEn = { tagName: 'input', type: 'text', isCustomSelect: true, entryGroup: 'education', entryIndex: 0, label: 'Institution *' };
+  const eduInstEs = { tagName: 'input', type: 'text', isCustomSelect: true, entryGroup: 'education', entryIndex: 0, label: 'Institución *' };
+  assert.equal(engine.classifyRepeatableField(eduInstEn, { group: 'education', index: 0 }), 'eduSchool');
+  assert.equal(engine.classifyRepeatableField(eduInstEs, { group: 'education', index: 0 }), 'eduSchool');
+  assert.equal(engine.resolveRepeatableFieldValue('eduSchool', profile, eduInstEn).value, 'Universidad Complutense de Madrid');
+
+  // Negative guard: School location MUST classify as eduLocation (not eduSchool) and fall back to profile city
+  const eduLocEn = { tagName: 'input', type: 'text', isCustomSelect: true, entryGroup: 'education', entryIndex: 0, label: 'School location' };
+  const eduLocEs = { tagName: 'input', type: 'text', isCustomSelect: true, entryGroup: 'education', entryIndex: 0, label: 'Ubicación del centro' };
+  assert.equal(engine.classifyRepeatableField(eduLocEn, { group: 'education', index: 0 }), 'eduLocation');
+  assert.equal(engine.classifyRepeatableField(eduLocEs, { group: 'education', index: 0 }), 'eduLocation');
+  const eduLocRes = engine.resolveRepeatableFieldValue('eduLocation', profile, eduLocEn);
+  assert.equal(eduLocRes.searchTerms[0], 'Madrid');
+  assert.equal(
+    engine.pickOptionForResolved(
+      [
+        { value: 'ES_BCN', text: 'Barcelona, Spain' },
+        { value: 'ES_MD', text: 'Madrid, Community of Madrid, Spain' }
+      ],
+      eduLocRes
+    ).value,
+    'ES_MD'
+  );
+
+  // Education date pickers default missing month to 01/YYYY
+  const eduFrom = { tagName: 'input', type: 'text', isDatePicker: true, placeholder: 'Pick a date', entryGroup: 'education', entryIndex: 0, label: 'From' };
+  const eduTo = { tagName: 'input', type: 'text', isDatePicker: true, placeholder: 'Seleccionar fecha', entryGroup: 'education', entryIndex: 0, label: 'Hasta' };
+  assert.equal(engine.classifyRepeatableField(eduFrom, { group: 'education', index: 0 }), 'eduStartDate');
+  assert.equal(engine.classifyRepeatableField(eduTo, { group: 'education', index: 0 }), 'eduEndDate');
+  assert.equal(engine.resolveRepeatableFieldValue('eduStartDate', profile, eduFrom).value, '01/2016');
+  assert.equal(engine.resolveRepeatableFieldValue('eduEndDate', profile, eduTo).value, '01/2020');
+});

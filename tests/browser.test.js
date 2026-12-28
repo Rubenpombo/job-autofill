@@ -3819,3 +3819,264 @@ test('Browser regression: Ashby Resume button+Replace attachment not marked pend
     await srRun.cleanup();
   }
 });
+
+test('Browser E2E: SmartRecruiters Easy Apply repeatable blocks (2 Experience + 1 Education, allowcustomvalues, Flatpickr MM/YYYY, School location dropdown confirmation)', async (t) => {
+  const srRepeatableHtml = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>SmartRecruiters Easy Apply Repeatables</title></head>
+<body>
+  <form>
+    <oc-experience>
+      <div data-test="experience" class="form-section">
+        <spl-typography-title data-test="section-title" variant="lg"><h3>Experience *</h3></spl-typography-title>
+        <div id="exp-list"></div>
+        <oc-button type="secondary" data-test="add-experience">
+          <spl-button aria-label="Add experience entry" type="secondary">
+            <button type="button" id="add-exp-btn">Add</button>
+          </spl-button>
+        </oc-button>
+      </div>
+    </oc-experience>
+
+    <oc-education>
+      <div data-test="education" class="form-section">
+        <spl-typography-title data-test="section-title" variant="lg"><h3>Education *</h3></spl-typography-title>
+        <div id="edu-list"></div>
+        <oc-button type="secondary" data-test="add-education">
+          <spl-button aria-label="Add education entry" type="secondary">
+            <button type="button" id="add-edu-btn">Add</button>
+          </spl-button>
+        </oc-button>
+      </div>
+    </oc-education>
+  </form>
+
+  <script>
+    function wireFlatpickr(inp) {
+      function parseAndNormalize() {
+        const v = (inp.value || '').trim();
+        const m = v.match(/^(\\d{1,2})\\/(\\d{4})$/);
+        const iso = v.match(/^(\\d{4})-(\\d{2})$/);
+        if (m) {
+          inp.value = m[2] + '-' + m[1].padStart(2, '0') + '-01';
+        } else if (iso) {
+          inp.value = iso[1] + '-' + iso[2] + '-01';
+        }
+      }
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') parseAndNormalize(); });
+      inp.addEventListener('blur', parseAndNormalize);
+    }
+
+    function wireLocationAutocomplete(input, menu) {
+      let timer = null;
+      input.addEventListener('input', () => {
+        clearTimeout(timer);
+        const q = (input.value || '').trim().toLowerCase();
+        if (q.length < 3) {
+          menu.innerHTML = '';
+          menu.style.display = 'none';
+          input.setAttribute('aria-expanded', 'false');
+          return;
+        }
+        menu.style.display = 'block';
+        input.setAttribute('aria-expanded', 'true');
+        timer = setTimeout(() => {
+          if (q.includes('madrid')) {
+            menu.innerHTML =
+              '<spl-select-option value="ES_MD_CITY_madrid">' +
+                '<spl-dropdown-item>' +
+                  '<div class="c-spl-dropdown-item" role="option" aria-disabled="false" aria-selected="false">' +
+                    '<spl-truncate title="Madrid, Community of Madrid, Spain">' +
+                      '<spl-tooltip content="Madrid, Community of Madrid, Spain"><div role="tooltip">Tooltip</div></spl-tooltip>' +
+                      'Madrid, Community of Madrid, Spain' +
+                    '</spl-truncate>' +
+                  '</div>' +
+                '</spl-dropdown-item>' +
+              '</spl-select-option>' +
+              '<spl-select-option value="">' +
+                '<spl-dropdown-item>' +
+                  '<div class="c-spl-dropdown-item" role="option" aria-disabled="false" aria-selected="false">' +
+                    '<spl-link-button onclick="return false;" type="default"><a href="">Cannot find your city? Click here to fill in manually</a></spl-link-button>' +
+                  '</div>' +
+                '</spl-dropdown-item>' +
+              '</spl-select-option>';
+            menu.querySelectorAll('spl-select-option').forEach((optHost) => {
+              const val = optHost.getAttribute('value');
+              if (!val) return;
+              optHost.addEventListener('click', () => {
+                input.value = 'Madrid, Community of Madrid, Spain';
+                input.setAttribute('data-selected-code', val);
+                input.setAttribute('aria-expanded', 'false');
+                menu.style.display = 'none';
+              });
+            });
+          }
+        }, 120);
+      });
+    }
+
+    let expIdx = 0;
+    document.getElementById('add-exp-btn').addEventListener('click', () => {
+      expIdx++;
+      const wrap = document.createElement('div');
+      const id = 'exp-' + expIdx;
+      wrap.innerHTML =
+        '<oc-experience-entry data-test="experience-entry">' +
+          '<div data-test="experience-entry" class="entry entry--last">' +
+            '<oc-experience-edit-form>' +
+              '<div data-test="experience-edit-form" class="experience-edit-form">' +
+                '<oc-job-title-autocomplete>' +
+                  '<spl-autocomplete allowcustomvalues="" label="Title">' +
+                    '<label for="' + id + '-title">Title *</label>' +
+                    '<input id="' + id + '-title" type="text" role="combobox" aria-autocomplete="both" aria-haspopup="listbox" aria-expanded="false" aria-required="true">' +
+                  '</spl-autocomplete>' +
+                '</oc-job-title-autocomplete>' +
+                '<oc-company-autocomplete>' +
+                  '<spl-autocomplete allowcustomvalues="" label="Company">' +
+                    '<label for="' + id + '-company">Company</label>' +
+                    '<input id="' + id + '-company" type="text" role="combobox" aria-autocomplete="both" aria-haspopup="listbox" aria-expanded="false">' +
+                  '</spl-autocomplete>' +
+                '</oc-company-autocomplete>' +
+                '<oc-datepicker data-test="experience-date-from">' +
+                  '<spl-date-field type="month-year" label="From" required="true">' +
+                    '<spl-date-picker><label for="' + id + '-from">From *</label>' +
+                    '<input id="' + id + '-from" class="c-spl-input flatpickr-input" type="text" placeholder="Pick a date" aria-haspopup="grid" aria-required="true">' +
+                    '</spl-date-picker>' +
+                  '</spl-date-field>' +
+                '</oc-datepicker>' +
+                '<oc-datepicker data-test="experience-date-to">' +
+                  '<spl-date-field type="month-year" label="To" required="true">' +
+                    '<spl-date-picker><label for="' + id + '-to">To *</label>' +
+                    '<input id="' + id + '-to" class="c-spl-input flatpickr-input" type="text" placeholder="Pick a date" aria-haspopup="grid" aria-required="true">' +
+                    '</spl-date-picker>' +
+                  '</spl-date-field>' +
+                '</oc-datepicker>' +
+              '</div>' +
+            '</oc-experience-edit-form>' +
+          '</div>' +
+        '</oc-experience-entry>';
+      document.getElementById('exp-list').appendChild(wrap);
+      wireFlatpickr(document.getElementById(id + '-from'));
+      wireFlatpickr(document.getElementById(id + '-to'));
+    });
+
+    let eduIdx = 0;
+    document.getElementById('add-edu-btn').addEventListener('click', () => {
+      eduIdx++;
+      const wrap = document.createElement('div');
+      const id = 'edu-' + eduIdx;
+      // Intentionally mirror SmartRecruiters quirk: <oc-education-entry data-test="experience-entry">
+      wrap.innerHTML =
+        '<oc-education-entry data-test="experience-entry">' +
+          '<div data-test="education-entry" class="entry entry--last">' +
+            '<oc-education-edit-form>' +
+              '<div data-test="education-edit-form" class="education-edit-form">' +
+                '<oc-institution-autocomplete>' +
+                  '<spl-autocomplete allowcustomvalues="" label="Institution">' +
+                    '<label for="' + id + '-inst">Institution *</label>' +
+                    '<input id="' + id + '-inst" type="text" role="combobox" aria-autocomplete="both" aria-haspopup="listbox" aria-expanded="false" aria-required="true">' +
+                  '</spl-autocomplete>' +
+                '</oc-institution-autocomplete>' +
+                '<label for="' + id + '-major">Major</label><input id="' + id + '-major" type="text">' +
+                '<label for="' + id + '-degree">Degree</label><input id="' + id + '-degree" type="text">' +
+                '<oc-location-autocomplete>' +
+                  '<spl-autocomplete label="School location">' +
+                    '<label for="' + id + '-loc">School location</label>' +
+                    '<input id="' + id + '-loc" type="text" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="menu-' + id + '-loc">' +
+                    '<div id="menu-' + id + '-loc" role="listbox" style="display:none"></div>' +
+                  '</spl-autocomplete>' +
+                '</oc-location-autocomplete>' +
+                '<oc-datepicker data-test="education-date-from">' +
+                  '<spl-date-field type="month-year" label="From">' +
+                    '<spl-date-picker><label for="' + id + '-from">From</label>' +
+                    '<input id="' + id + '-from" class="c-spl-input flatpickr-input" type="text" placeholder="Pick a date" aria-haspopup="grid">' +
+                    '</spl-date-picker>' +
+                  '</spl-date-field>' +
+                '</oc-datepicker>' +
+                '<oc-datepicker data-test="education-date-to">' +
+                  '<spl-date-field type="month-year" label="To">' +
+                    '<spl-date-picker><label for="' + id + '-to">To</label>' +
+                    '<input id="' + id + '-to" class="c-spl-input flatpickr-input" type="text" placeholder="Pick a date" aria-haspopup="grid">' +
+                    '</spl-date-picker>' +
+                  '</spl-date-field>' +
+                '</oc-datepicker>' +
+              '</div>' +
+            '</oc-education-edit-form>' +
+          '</div>' +
+        '</oc-education-entry>';
+      document.getElementById('edu-list').appendChild(wrap);
+      wireLocationAutocomplete(document.getElementById(id + '-loc'), document.getElementById('menu-' + id + '-loc'));
+      wireFlatpickr(document.getElementById(id + '-from'));
+      wireFlatpickr(document.getElementById(id + '-to'));
+    });
+  </script>
+</body>
+</html>`;
+
+  const server = await createFixtureServer({ '/sr-repeatables': srRepeatableHtml });
+  const browser = await launchExtensionBrowser();
+  t.after(async () => {
+    await browser.close().catch(() => {});
+    await server.close().catch(() => {});
+  });
+
+  await setTestProfileStorage(browser, {
+    personal: { firstName: 'Alex', firstSurname: 'Garcia', email: 'alex.garcia@example.com' },
+    location: { city: 'Madrid', province: 'Madrid', state: 'Community of Madrid', countryEn: 'Spain', countryEs: 'Espana', countryIso: 'ES' },
+    experience: [
+      { title: 'Senior Engineer', company: 'Acme Analytics', startMonth: '03', startYear: '2022', endMonth: '09', endYear: '2024' },
+      { title: 'Junior Developer', company: 'Northstar Labs', startMonth: '01', startYear: '2020', endMonth: '02', endYear: '2022' }
+    ],
+    education: [
+      { school: 'Universidad Complutense de Madrid', degree: 'Bachelor of Science', fieldOfStudy: 'Computer Science', startYear: '2016', endYear: '2020' }
+    ],
+    automation: { autoUploadResume: false, atsWaitTimeoutMs: 400, atsSettleMs: 150 }
+  });
+
+  const run = await runPopupAutofillOnUrl(browser, `${server.baseUrl}/sr-repeatables`, {
+    waitForStoredCv: false,
+    popupTimeoutMs: 45000
+  });
+  try {
+    const state = await browser.cdp.evaluate(
+      run.formSession,
+      `({
+        exp1Title: document.getElementById('exp-1-title')?.value || '',
+        exp1Company: document.getElementById('exp-1-company')?.value || '',
+        exp1From: document.getElementById('exp-1-from')?.value || '',
+        exp1To: document.getElementById('exp-1-to')?.value || '',
+        exp2Title: document.getElementById('exp-2-title')?.value || '',
+        exp2Company: document.getElementById('exp-2-company')?.value || '',
+        exp2From: document.getElementById('exp-2-from')?.value || '',
+        exp2To: document.getElementById('exp-2-to')?.value || '',
+        eduInst: document.getElementById('edu-1-inst')?.value || '',
+        eduMajor: document.getElementById('edu-1-major')?.value || '',
+        eduDegree: document.getElementById('edu-1-degree')?.value || '',
+        eduLoc: document.getElementById('edu-1-loc')?.value || '',
+        eduLocCode: document.getElementById('edu-1-loc')?.getAttribute('data-selected-code') || '',
+        eduLocExpanded: document.getElementById('edu-1-loc')?.getAttribute('aria-expanded') || '',
+        eduFrom: document.getElementById('edu-1-from')?.value || '',
+        eduTo: document.getElementById('edu-1-to')?.value || ''
+      })`
+    );
+    assert.equal(state.exp1Title, 'Senior Engineer');
+    assert.equal(state.exp1Company, 'Acme Analytics');
+    assert.equal(state.exp1From, '2022-03-01');
+    assert.equal(state.exp1To, '2024-09-01');
+    assert.equal(state.exp2Title, 'Junior Developer');
+    assert.equal(state.exp2Company, 'Northstar Labs');
+    assert.equal(state.exp2From, '2020-01-01');
+    assert.equal(state.exp2To, '2022-02-01');
+    assert.equal(state.eduInst, 'Universidad Complutense de Madrid');
+    assert.equal(state.eduMajor, 'Computer Science');
+    assert.equal(state.eduDegree, 'Bachelor of Science');
+    assert.equal(state.eduLoc, 'Madrid, Community of Madrid, Spain');
+    assert.equal(state.eduLocCode, 'ES_MD_CITY_madrid');
+    assert.equal(state.eduLocExpanded, 'false');
+    assert.equal(state.eduFrom, '2016-01-01');
+    assert.equal(state.eduTo, '2020-01-01');
+    assert.deepEqual(run.popupResult.pendingRequiredItems, []);
+  } finally {
+    await run.cleanup();
+  }
+});
